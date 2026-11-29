@@ -61,6 +61,8 @@ def register_artifact(
     run_id: str | None = None,
 ) -> Artifact:
     """登记一个策略或世界模型。名称全局唯一，重名报错。checkpoint 会被复制进工作区。"""
+    if kind == "worldmodel" and name == "real":
+        raise ConflictError("世界模型不能命名为 real（该名称保留给真实仿真器）")
     if ws.db.execute("SELECT 1 FROM artifacts WHERE name = ?", (name,)).fetchone():
         raise ConflictError(f"名称已被占用：{name}")
     params_json = canonical_json(dict(params))
@@ -104,6 +106,8 @@ def delete_artifact(ws: Workspace, name: str) -> int:
     artifact = get_artifact(ws, name)
     with ws.db:
         n_evals = ws.db.execute("DELETE FROM evals WHERE policy_id = ?", (artifact.id,)).rowcount
+        if artifact.kind == "worldmodel":
+            n_evals += ws.db.execute("DELETE FROM evals WHERE sim = ?", (artifact.name,)).rowcount
         ws.db.execute("DELETE FROM artifacts WHERE id = ?", (artifact.id,))
     if artifact.path is not None:
         shared = ws.db.execute("SELECT 1 FROM artifacts WHERE path = ?", (artifact.path,)).fetchone()

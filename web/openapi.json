@@ -1,0 +1,2320 @@
+{
+  "components": {
+    "schemas": {
+      "AgreementOut": {
+        "properties": {
+          "max_progress": {
+            "$ref": "#/components/schemas/MetricAgreementOut"
+          },
+          "max_steps": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Steps"
+          },
+          "n_policies": {
+            "title": "N Policies",
+            "type": "integer"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/PolicyPointOut"
+            },
+            "title": "Points",
+            "type": "array"
+          },
+          "sim_progress_threshold": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sim Progress Threshold"
+          },
+          "success_rate": {
+            "$ref": "#/components/schemas/MetricAgreementOut"
+          },
+          "suite": {
+            "title": "Suite",
+            "type": "string"
+          },
+          "task": {
+            "title": "Task",
+            "type": "string"
+          },
+          "worldmodel": {
+            "title": "Worldmodel",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "suite",
+          "worldmodel",
+          "n_policies",
+          "max_steps",
+          "sim_progress_threshold",
+          "success_rate",
+          "max_progress",
+          "points"
+        ],
+        "title": "AgreementOut",
+        "type": "object"
+      },
+      "ArtifactOut": {
+        "properties": {
+          "backend": {
+            "title": "Backend",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "policy",
+              "worldmodel"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": true,
+            "title": "Params",
+            "type": "object"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "task": {
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "task",
+          "name",
+          "kind",
+          "backend",
+          "sha256",
+          "run_id",
+          "params",
+          "created_at"
+        ],
+        "title": "ArtifactOut",
+        "type": "object"
+      },
+      "ChatRequestIn": {
+        "properties": {
+          "confirm": {
+            "default": false,
+            "description": "是否预先同意本轮中的「需确认」工具；只读令牌即使传 true 仍会被拒绝",
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "message": {
+            "description": "用户发给 Agent 的消息",
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Message",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "使用的模型名称（配置中 [llm.models] 的键）；省略用默认模型",
+            "title": "Model"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "接着某次对话（chat 运行编号）继续；省略表示开启新对话",
+            "title": "Session Id"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "title": "ChatRequestIn",
+        "type": "object"
+      },
+      "ChatSessionOut": {
+        "properties": {
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "history": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "History",
+            "type": "array"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "turns": {
+            "title": "Turns",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_id",
+          "status",
+          "model",
+          "turns",
+          "started_at",
+          "finished_at",
+          "history"
+        ],
+        "title": "ChatSessionOut",
+        "type": "object"
+      },
+      "ChatTurnOut": {
+        "properties": {
+          "answer": {
+            "title": "Answer",
+            "type": "string"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/ToolEventOut"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "latency_ms": {
+            "title": "Latency Ms",
+            "type": "number"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "retried": {
+            "title": "Retried",
+            "type": "boolean"
+          },
+          "role": {
+            "enum": [
+              "read",
+              "write"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "steps": {
+            "title": "Steps",
+            "type": "integer"
+          },
+          "stopped": {
+            "title": "Stopped",
+            "type": "string"
+          },
+          "tokens_in": {
+            "title": "Tokens In",
+            "type": "integer"
+          },
+          "tokens_out": {
+            "title": "Tokens Out",
+            "type": "integer"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/VerdictOut"
+          }
+        },
+        "required": [
+          "session_id",
+          "model",
+          "role",
+          "answer",
+          "stopped",
+          "steps",
+          "retried",
+          "tokens_in",
+          "tokens_out",
+          "latency_ms",
+          "verdict",
+          "events"
+        ],
+        "title": "ChatTurnOut",
+        "type": "object"
+      },
+      "CreateEvalJobIn": {
+        "properties": {
+          "force": {
+            "default": false,
+            "description": "已有同键结果时是否重跑",
+            "title": "Force",
+            "type": "boolean"
+          },
+          "kind": {
+            "const": "eval",
+            "default": "eval",
+            "title": "Kind",
+            "type": "string"
+          },
+          "max_steps": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "每回合步数上限；省略用配置或任务默认值",
+            "title": "Max Steps"
+          },
+          "n_exec": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "每次执行动作分块的前几个动作",
+            "title": "N Exec"
+          },
+          "policy": {
+            "description": "已登记策略的名称",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+            "title": "Policy",
+            "type": "string"
+          },
+          "seed": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "评测随机种子",
+            "title": "Seed"
+          },
+          "sim": {
+            "default": "real",
+            "description": "仿真器名称（real 或世界模型名）",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+            "title": "Sim",
+            "type": "string"
+          },
+          "suite": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "评测集名称；省略用当前配置",
+            "title": "Suite"
+          },
+          "task": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "任务名称；省略用当前配置",
+            "title": "Task"
+          }
+        },
+        "required": [
+          "policy"
+        ],
+        "title": "CreateEvalJobIn",
+        "type": "object"
+      },
+      "EpisodeOut": {
+        "properties": {
+          "init_index": {
+            "title": "Init Index",
+            "type": "integer"
+          },
+          "max_progress": {
+            "title": "Max Progress",
+            "type": "number"
+          },
+          "steps": {
+            "title": "Steps",
+            "type": "integer"
+          },
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "init_index",
+          "success",
+          "max_progress",
+          "steps"
+        ],
+        "title": "EpisodeOut",
+        "type": "object"
+      },
+      "EvalEpisodesOut": {
+        "properties": {
+          "episodes": {
+            "items": {
+              "$ref": "#/components/schemas/EpisodeOut"
+            },
+            "title": "Episodes",
+            "type": "array"
+          },
+          "eval_id": {
+            "title": "Eval Id",
+            "type": "integer"
+          },
+          "max_steps": {
+            "title": "Max Steps",
+            "type": "integer"
+          },
+          "n_exec": {
+            "title": "N Exec",
+            "type": "integer"
+          },
+          "policy": {
+            "title": "Policy",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "seed": {
+            "title": "Seed",
+            "type": "integer"
+          },
+          "sim": {
+            "title": "Sim",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "suite": {
+            "title": "Suite",
+            "type": "string"
+          },
+          "task": {
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "eval_id",
+          "task",
+          "policy",
+          "sim",
+          "suite",
+          "max_steps",
+          "n_exec",
+          "seed",
+          "run_id",
+          "status",
+          "episodes"
+        ],
+        "title": "EvalEpisodesOut",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "JobOut": {
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "title": "Payload",
+            "type": "object"
+          },
+          "progress": {
+            "title": "Progress",
+            "type": "number"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "running",
+              "done",
+              "failed",
+              "interrupted"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "token_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token Id"
+          },
+          "trace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trace Id"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "payload",
+          "status",
+          "progress",
+          "error",
+          "trace_id",
+          "token_id",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "JobOut",
+        "type": "object"
+      },
+      "LeaderboardOut": {
+        "properties": {
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/LeaderboardRowOut"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "sim": {
+            "title": "Sim",
+            "type": "string"
+          },
+          "suite": {
+            "title": "Suite",
+            "type": "string"
+          },
+          "task": {
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "suite",
+          "sim",
+          "rows"
+        ],
+        "title": "LeaderboardOut",
+        "type": "object"
+      },
+      "LeaderboardRowOut": {
+        "properties": {
+          "ci_high": {
+            "title": "Ci High",
+            "type": "number"
+          },
+          "ci_low": {
+            "title": "Ci Low",
+            "type": "number"
+          },
+          "mean_max_progress": {
+            "title": "Mean Max Progress",
+            "type": "number"
+          },
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "policy": {
+            "title": "Policy",
+            "type": "string"
+          },
+          "rank": {
+            "title": "Rank",
+            "type": "integer"
+          },
+          "rate": {
+            "title": "Rate",
+            "type": "number"
+          },
+          "successes": {
+            "title": "Successes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rank",
+          "policy",
+          "n",
+          "successes",
+          "rate",
+          "ci_low",
+          "ci_high",
+          "mean_max_progress"
+        ],
+        "title": "LeaderboardRowOut",
+        "type": "object"
+      },
+      "LiveOut": {
+        "properties": {
+          "status": {
+            "const": "ok",
+            "default": "ok",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "title": "LiveOut",
+        "type": "object"
+      },
+      "MetricAgreementOut": {
+        "properties": {
+          "bias": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bias"
+          },
+          "ci_init": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Ci Init",
+            "type": "array"
+          },
+          "ci_policy": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Ci Policy",
+            "type": "array"
+          },
+          "mae": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mae"
+          },
+          "mmrv": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mmrv"
+          },
+          "spearman_rho": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spearman Rho"
+          }
+        },
+        "required": [
+          "spearman_rho",
+          "ci_policy",
+          "ci_init",
+          "mmrv",
+          "bias",
+          "mae"
+        ],
+        "title": "MetricAgreementOut",
+        "type": "object"
+      },
+      "MetricPointOut": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "step": {
+            "title": "Step",
+            "type": "integer"
+          },
+          "value": {
+            "title": "Value",
+            "type": "number"
+          }
+        },
+        "required": [
+          "step",
+          "name",
+          "value"
+        ],
+        "title": "MetricPointOut",
+        "type": "object"
+      },
+      "OpenLoopOut": {
+        "properties": {
+          "curve": {
+            "items": {
+              "$ref": "#/components/schemas/OpenLoopPointOut"
+            },
+            "title": "Curve",
+            "type": "array"
+          },
+          "dataset": {
+            "title": "Dataset",
+            "type": "string"
+          },
+          "dataset_fp": {
+            "title": "Dataset Fp",
+            "type": "string"
+          },
+          "horizon": {
+            "title": "Horizon",
+            "type": "integer"
+          },
+          "n_episodes": {
+            "title": "N Episodes",
+            "type": "integer"
+          },
+          "pixel_threshold": {
+            "title": "Pixel Threshold",
+            "type": "number"
+          },
+          "progress_threshold": {
+            "title": "Progress Threshold",
+            "type": "number"
+          },
+          "split": {
+            "title": "Split",
+            "type": "string"
+          },
+          "task": {
+            "title": "Task",
+            "type": "string"
+          },
+          "trusted_horizon": {
+            "title": "Trusted Horizon",
+            "type": "integer"
+          },
+          "trusted_horizon_pixel": {
+            "title": "Trusted Horizon Pixel",
+            "type": "integer"
+          },
+          "trusted_horizon_progress": {
+            "title": "Trusted Horizon Progress",
+            "type": "integer"
+          },
+          "worldmodel": {
+            "title": "Worldmodel",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "worldmodel",
+          "dataset",
+          "dataset_fp",
+          "split",
+          "n_episodes",
+          "horizon",
+          "pixel_threshold",
+          "progress_threshold",
+          "trusted_horizon_pixel",
+          "trusted_horizon_progress",
+          "trusted_horizon",
+          "curve"
+        ],
+        "title": "OpenLoopOut",
+        "type": "object"
+      },
+      "OpenLoopPointOut": {
+        "properties": {
+          "copy_init_mse": {
+            "title": "Copy Init Mse",
+            "type": "number"
+          },
+          "copy_init_psnr": {
+            "title": "Copy Init Psnr",
+            "type": "number"
+          },
+          "copy_prev_mse": {
+            "title": "Copy Prev Mse",
+            "type": "number"
+          },
+          "mse": {
+            "title": "Mse",
+            "type": "number"
+          },
+          "progress_mae": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress Mae"
+          },
+          "psnr": {
+            "title": "Psnr",
+            "type": "number"
+          },
+          "step": {
+            "title": "Step",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "step",
+          "mse",
+          "psnr",
+          "copy_init_mse",
+          "copy_init_psnr",
+          "copy_prev_mse",
+          "progress_mae"
+        ],
+        "title": "OpenLoopPointOut",
+        "type": "object"
+      },
+      "PolicyPointOut": {
+        "properties": {
+          "n_real": {
+            "title": "N Real",
+            "type": "integer"
+          },
+          "n_sim": {
+            "title": "N Sim",
+            "type": "integer"
+          },
+          "policy": {
+            "title": "Policy",
+            "type": "string"
+          },
+          "real_ci_high": {
+            "title": "Real Ci High",
+            "type": "number"
+          },
+          "real_ci_low": {
+            "title": "Real Ci Low",
+            "type": "number"
+          },
+          "real_max_progress": {
+            "title": "Real Max Progress",
+            "type": "number"
+          },
+          "real_rate": {
+            "title": "Real Rate",
+            "type": "number"
+          },
+          "sim_ci_high": {
+            "title": "Sim Ci High",
+            "type": "number"
+          },
+          "sim_ci_low": {
+            "title": "Sim Ci Low",
+            "type": "number"
+          },
+          "sim_max_progress": {
+            "title": "Sim Max Progress",
+            "type": "number"
+          },
+          "sim_rate": {
+            "title": "Sim Rate",
+            "type": "number"
+          }
+        },
+        "required": [
+          "policy",
+          "n_real",
+          "real_rate",
+          "real_ci_low",
+          "real_ci_high",
+          "real_max_progress",
+          "n_sim",
+          "sim_rate",
+          "sim_ci_low",
+          "sim_ci_high",
+          "sim_max_progress"
+        ],
+        "title": "PolicyPointOut",
+        "type": "object"
+      },
+      "ReadyOut": {
+        "properties": {
+          "db_ok": {
+            "title": "Db Ok",
+            "type": "boolean"
+          },
+          "device": {
+            "title": "Device",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ready",
+              "not_ready"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "worker_alive": {
+            "title": "Worker Alive",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "status",
+          "version",
+          "device",
+          "db_ok",
+          "worker_alive"
+        ],
+        "title": "ReadyOut",
+        "type": "object"
+      },
+      "RunDetailOut": {
+        "properties": {
+          "config": {
+            "additionalProperties": true,
+            "title": "Config",
+            "type": "object"
+          },
+          "dataset_fp": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Fp"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "git_dirty": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Dirty"
+          },
+          "git_rev": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Rev"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "title": "Meta",
+            "type": "object"
+          },
+          "metrics": {
+            "items": {
+              "$ref": "#/components/schemas/MetricPointOut"
+            },
+            "title": "Metrics",
+            "type": "array"
+          },
+          "seed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seed"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "git_rev",
+          "git_dirty",
+          "dataset_fp",
+          "seed",
+          "started_at",
+          "finished_at",
+          "config",
+          "meta",
+          "metrics"
+        ],
+        "title": "RunDetailOut",
+        "type": "object"
+      },
+      "RunSummaryOut": {
+        "properties": {
+          "dataset_fp": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Fp"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "git_dirty": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Dirty"
+          },
+          "git_rev": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Rev"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "seed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seed"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "git_rev",
+          "git_dirty",
+          "dataset_fp",
+          "seed",
+          "started_at",
+          "finished_at"
+        ],
+        "title": "RunSummaryOut",
+        "type": "object"
+      },
+      "SuiteOut": {
+        "properties": {
+          "fingerprint": {
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "n_inits": {
+            "title": "N Inits",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "task": {
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "task",
+          "name",
+          "fingerprint",
+          "n_inits"
+        ],
+        "title": "SuiteOut",
+        "type": "object"
+      },
+      "TaskOut": {
+        "properties": {
+          "action_high": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Action High",
+            "type": "array"
+          },
+          "action_low": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Action Low",
+            "type": "array"
+          },
+          "control_hz": {
+            "title": "Control Hz",
+            "type": "number"
+          },
+          "frame_shape": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Frame Shape",
+            "type": "array"
+          },
+          "label_fields": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Label Fields",
+            "type": "object"
+          },
+          "max_steps": {
+            "title": "Max Steps",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "frame_shape",
+          "action_low",
+          "action_high",
+          "control_hz",
+          "max_steps",
+          "label_fields"
+        ],
+        "title": "TaskOut",
+        "type": "object"
+      },
+      "ToolEventOut": {
+        "properties": {
+          "access": {
+            "anyOf": [
+              {
+                "enum": [
+                  "read",
+                  "write",
+                  "confirm"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Access"
+          },
+          "approved": {
+            "title": "Approved",
+            "type": "boolean"
+          },
+          "args": {
+            "additionalProperties": true,
+            "title": "Args",
+            "type": "object"
+          },
+          "call_id": {
+            "title": "Call Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "observation": {
+            "additionalProperties": true,
+            "title": "Observation",
+            "type": "object"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "error",
+              "invalid",
+              "denied",
+              "declined",
+              "skipped"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "call_id",
+          "name",
+          "args",
+          "access",
+          "status",
+          "approved",
+          "observation"
+        ],
+        "title": "ToolEventOut",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      },
+      "VerdictOut": {
+        "properties": {
+          "mentions": {
+            "title": "Mentions",
+            "type": "integer"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "unsupported": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unsupported",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ok",
+          "mentions",
+          "unsupported"
+        ],
+        "title": "VerdictOut",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "机器人策略评测平台与大模型应用层接口",
+    "title": "RoboArena",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/agreement": {
+      "get": {
+        "operationId": "api_agreement_api_agreement_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "worldmodel",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+              "title": "Worldmodel",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "suite",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Suite"
+            }
+          },
+          {
+            "in": "query",
+            "name": "task",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Task"
+            }
+          },
+          {
+            "in": "query",
+            "name": "max_steps",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Max Steps"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgreementOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Api Agreement",
+        "tags": [
+          "platform"
+        ]
+      }
+    },
+    "/api/artifacts": {
+      "get": {
+        "operationId": "api_artifacts_api_artifacts_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "task",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Task"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^(policy|worldmodel)$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ArtifactOut"
+                  },
+                  "title": "Response Api Artifacts Api Artifacts Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Api Artifacts",
+        "tags": [
+          "platform"
+        ]
+      }
+    },
+    "/api/chat": {
+      "post": {
+        "description": "与平台 Agent 对话。只读令牌仅能调用只读工具；需确认工具须同时具备可写令牌与 confirm=true。",
+        "operationId": "api_chat_api_chat_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatRequestIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatTurnOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Api Chat",
+        "tags": [
+          "agent"
+        ]
+      }
+    },
+    "/api/chat/{session_id}": {
+      "get": {
+        "operationId": "api_chat_session_api_chat__session_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatSessionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Api Chat Session",
+        "tags": [
+          "agent"
+        ]
+      }
+    },
+    "/api/evals/{eval_id}/episodes": {
+      "get": {
+        "operationId": "api_eval_episodes_api_evals__eval_id__episodes_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "eval_id",
+            "required": true,
+            "schema": {
+              "title": "Eval Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvalEpisodesOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Api Eval Episodes",
+        "tags": [
+          "platform"
+        ]
+      }
+    },
+    "/api/health/live": {
+      "get": {
+        "description": "存活检查：始终免鉴权（供容器探针使用）。",
+        "operationId": "health_live_api_health_live_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Health Live",
+        "tags": [
+          "health"
+        ]
+      }
+    },
+    "/api/health/ready": {
+      "get": {
+        "description": "就绪检查：校验数据库可达且后台任务执行器存活。",
+        "operationId": "health_ready_api_health_ready_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadyOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Health Ready",
+        "tags": [
+          "health"
+        ]
+      }
+    },
+    "/api/jobs": {
+      "get": {
+        "operationId": "api_list_jobs_api_jobs_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/JobOut"
+                  },
+                  "title": "Response Api List Jobs Api Jobs Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Api List Jobs",
+        "tags": [
+          "jobs"
+        ]
+      },
+      "post": {
+        "operationId": "api_submit_job_api_jobs_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateEvalJobIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Api Submit Job",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
+    "/api/jobs/{job_id}": {
+      "get": {
+        "operationId": "api_get_job_api_jobs__job_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Api Get Job",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
+    "/api/leaderboard": {
+      "get": {
+        "operationId": "api_leaderboard_api_leaderboard_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "suite",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Suite"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sim",
+            "required": false,
+            "schema": {
+              "default": "real",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+              "title": "Sim",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "task",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Task"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LeaderboardOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Api Leaderboard",
+        "tags": [
+          "platform"
+        ]
+      }
+    },
+    "/api/openloop": {
+      "get": {
+        "operationId": "api_openloop_api_openloop_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "worldmodel",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+              "title": "Worldmodel",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "task",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Task"
+            }
+          },
+          {
+            "in": "query",
+            "name": "horizon",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 300,
+              "minimum": 1,
+              "title": "Horizon",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "n_episodes",
+            "required": false,
+            "schema": {
+              "default": 32,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "N Episodes",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenLoopOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Api Openloop",
+        "tags": [
+          "platform"
+        ]
+      }
+    },
+    "/api/runs": {
+      "get": {
+        "operationId": "api_runs_api_runs_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RunSummaryOut"
+                  },
+                  "title": "Response Api Runs Api Runs Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Api Runs",
+        "tags": [
+          "platform"
+        ]
+      }
+    },
+    "/api/runs/{run_id}": {
+      "get": {
+        "operationId": "api_run_detail_api_runs__run_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunDetailOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Api Run Detail",
+        "tags": [
+          "platform"
+        ]
+      }
+    },
+    "/api/suites": {
+      "get": {
+        "operationId": "api_suites_api_suites_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "task",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Task"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SuiteOut"
+                  },
+                  "title": "Response Api Suites Api Suites Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Api Suites",
+        "tags": [
+          "platform"
+        ]
+      }
+    },
+    "/api/tasks": {
+      "get": {
+        "operationId": "api_tasks_api_tasks_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/TaskOut"
+                  },
+                  "title": "Response Api Tasks Api Tasks Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Api Tasks",
+        "tags": [
+          "platform"
+        ]
+      }
+    },
+    "/metrics": {
+      "get": {
+        "description": "Prometheus 文本格式指标端点（FR-O3）。",
+        "operationId": "prometheus_metrics_metrics_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Prometheus Metrics",
+        "tags": [
+          "observability"
+        ]
+      }
+    }
+  }
+}

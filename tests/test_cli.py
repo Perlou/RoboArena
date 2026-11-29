@@ -67,10 +67,10 @@ def test_task_list(run):
     assert code == 0 and "\ntoy：" in out and '"max_steps": 30' in out and out.startswith("pusht：")
 
 
-@pytest.mark.parametrize("command", ["report", "pipeline"])
-def test_planned_commands_say_so(run, command):
-    code, _, err = run(command)
-    assert code == 2 and "尚未实现" in err
+def test_all_cli_commands_are_implemented(run):
+    from roboarena.cli import PLANNED
+
+    assert PLANNED == {}
 
 
 def test_bad_policy_params(run):

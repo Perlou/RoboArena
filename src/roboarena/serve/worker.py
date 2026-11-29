@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
 
@@ -101,9 +102,9 @@ class JobWorker:
         payload = dict(job.payload)
         overrides: list[str] = []
         if payload.get("task"):
-            overrides.append(f'task.name="{payload["task"]}"')
+            overrides.append(f"task.name={json.dumps(str(payload['task']))}")
         if payload.get("suite"):
-            overrides.append(f'eval.suite="{payload["suite"]}"')
+            overrides.append(f"eval.suite={json.dumps(str(payload['suite']))}")
         if payload.get("max_steps") is not None:
             overrides.append(f"eval.max_steps={int(payload['max_steps'])}")
         if payload.get("n_exec") is not None:

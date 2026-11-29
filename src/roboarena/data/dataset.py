@@ -71,13 +71,34 @@ def load_dataset(ws: Workspace, task: str, name: str) -> Dataset:
 
 
 def split_groups(
-    groups: Sequence[str], val_frac: float, test_frac: float, rng: np.random.Generator
+    groups: Sequence[str],
+    val_frac: float,
+    test_frac: float,
+    rng: np.random.Generator,
+    succeeded: Sequence[bool] | None = None,
 ) -> dict[str, str]:
-    """把组分到 train / val / test。演示组和其他组分开洗牌，保证每个子集里两类数据都有。"""
+    """把组分到 train / val / test。
+
+    按「是否演示组 × 组内是否出现过成功回合」分层洗牌，保证各子集既有不同来源，也都有成功样本。
+    """
     assignment: dict[str, str] = {}
     unique = sorted(set(groups))
-    for kind in (True, False):
-        part = [g for g in unique if g.startswith("demo-") == kind]
+    if succeeded is not None:
+        if len(succeeded) != len(groups):
+            raise ValueError("succeeded 的长度必须与 groups 一致")
+        group_ok: dict[str, bool] = {}
+        for g, ok in zip(groups, succeeded, strict=True):
+            group_ok[g] = group_ok.get(g, False) or bool(ok)
+        strata = [(g.startswith("demo-"), group_ok[g]) for g in unique]
+        strata_keys = sorted(set(strata), reverse=True)
+    else:
+        strata = [(g.startswith("demo-"), False) for g in unique]
+        strata_keys = [(True, False), (False, False)]
+
+    for key in strata_keys:
+        part = [g for g, s in zip(unique, strata, strict=True) if s == key]
+        if not part:
+            continue
         order = rng.permutation(len(part))
         n_test, n_val = round(len(part) * test_frac), round(len(part) * val_frac)
         for rank, index in enumerate(order):
@@ -201,12 +222,16 @@ def build_dataset(ws: Workspace, cfg: Config, *, force: bool = False) -> Dataset
         if problems:
             shutil.rmtree(out)
             raise IntegrityError("数据校验未通过：\n  " + "\n  ".join(problems[:20]))
+        if not entries:
+            shutil.rmtree(out)
+            raise ConfigError("没有任何数据来源：请至少启用演示、重放、随机游走或策略回合集之一")
 
         assignment = split_groups(
             [e["group"] for e in entries],
             cfg.data.val_frac,
             cfg.data.test_frac,
             make_rng(cfg.seed, f"data:{cfg.data.name}:split"),
+            succeeded=[bool(e["succeeded"]) for e in entries],
         )
         splits = {s: [i for i, e in enumerate(entries) if assignment[e["group"]] == s] for s in SPLITS}
         total = {key: _Moments() for key in moments[0]}
@@ -295,13 +320,14 @@ def render_report(dataset: Dataset) -> str:
         "",
         "## 切分（按组，同一组不跨子集）",
         "",
-        "| 子集 | 回合 | 帧 | 组 |",
-        "| --- | --- | --- | --- |",
+        "| 子集 | 回合 | 帧 | 组 | 出现过成功 |",
+        "| --- | --- | --- | --- | --- |",
     ]
     for split in SPLITS:
         part = dataset.entries(split)
         lines.append(
-            f"| {split} | {len(part)} | {sum(e['length'] + 1 for e in part)} | {len({e['group'] for e in part})} |"
+            f"| {split} | {len(part)} | {sum(e['length'] + 1 for e in part)} | "
+            f"{len({e['group'] for e in part})} | {sum(bool(e['succeeded']) for e in part)} |"
         )
     lines += ["", "## 校验", "", "生成时每个回合都通过了以下检查，否则不会写出清单：", ""]
     lines += [f"- {name}：{check.__doc__}" for name, check in CHECKS.items()]

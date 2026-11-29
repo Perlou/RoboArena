@@ -39,6 +39,8 @@ class PushTTask:
         control_hz=10.0,
         max_steps=300,
         label_fields={"block_pose": 3, "agent_pos": 2},
+        success_threshold=0.95,
+        angle_fields={"block_pose": (2,)},
     )
 
     def sample_inits(self, n: int, seed: int) -> list[PushTInit]:

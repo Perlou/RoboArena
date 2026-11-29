@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
@@ -72,6 +73,13 @@ class Gateway:
         self._cache_dir = cache_dir if cfg.cache else None
         self._models: dict[str, ChatModel] = dict(models or {})
         self._sleep = sleep
+
+    def close(self) -> None:
+        """关闭已建适配器的底层 HTTP 连接池。"""
+        for model in self._models.values():
+            closer = getattr(model, "close", None)
+            if callable(closer):
+                closer()
 
     def _model(self, name: str) -> ChatModel:
         if name not in self.cfg.models:
@@ -206,7 +214,7 @@ class Gateway:
             "tokens_out": done.tokens_out,
             "finish_reason": done.finish_reason,
         }
-        tmp = path.with_suffix(f".{os.getpid()}.tmp")
+        tmp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, path)  # 写到一半被打断也不会留下半个文件
 

@@ -147,12 +147,12 @@ def test_rest_queries_and_background_eval_job(tmp_path):
         detail = client.get(f"/api/runs/{runs[0]['id']}").json()
         assert detail["id"] == runs[0]["id"] and detail["metrics"][0]["name"] == "success_rate"
 
-        # M4 未实现接口：未知世界模型返回 404；登记过的世界模型返回 501
+        # 未知世界模型或尚无评测记录的世界模型均返回 404
         assert client.get("/api/agreement", params={"worldmodel": "ghost"}).status_code == 404
+        assert client.get("/api/openloop", params={"worldmodel": "ghost"}).status_code == 404
         with Workspace(cfg.workspace.root) as ws:
             register_artifact(ws, task="toy", name="wm-stub", kind="worldmodel", backend="latent", params={})
-        assert client.get("/api/agreement", params={"worldmodel": "wm-stub"}).status_code == 501
-        assert client.get("/api/openloop", params={"worldmodel": "wm-stub"}).status_code == 501
+        assert client.get("/api/agreement", params={"worldmodel": "wm-stub"}).status_code == 404
 
         # 提交后台评测任务（seek 应 16/16 成功）并等待完成
         submit = client.post("/api/jobs", json={"policy": "seek"}, headers={"X-Request-ID": "req-eval-01"})
@@ -345,10 +345,10 @@ def test_teleop_websocket_auth_stepping_and_session_limit(tmp_path):
                 with client.websocket_connect("/ws/teleop", subprotocols=[f"bearer.{write_tok}"]):
                     pass
 
-            # 请求尚未实现的神经仿真器 → 清晰中文报错
+            # 请求不存在的世界模型 → 清晰中文报错
             sock.send_text(json.dumps({"type": "start", "worldmodel": "wm-future"}))
             err = json.loads(sock.receive_text())
-            assert err["type"] == "error" and "M3" in err["message"]
+            assert err["type"] == "error" and "世界模型" in err["message"]
 
             # 启动真实仿真器
             sock.send_text(json.dumps({"type": "start", "worldmodel": "real", "init": 0}))
@@ -399,3 +399,202 @@ def test_benchmark_latency_measures_stages_and_policy(tmp_path):
         res_pol = benchmark_latency(ws, cfg, policy_name="seek", steps=10, warmup=2)
         assert [s.stage for s in res_pol.stages] == ["policy_act", "sim_step", "encode_png"]
         assert res_pol.policy == "seek"
+
+
+# ---- 审计回归测试：查询参数校验、WebSocket 畸形动作容错、同会话并发保护 ----
+
+
+def test_query_params_reject_injection_and_malformed_ws_actions_do_not_crash(tmp_path):
+    cfg = _make_cfg(tmp_path)
+    _seed_workspace(cfg)
+    app = create_app(cfg)
+    with TestClient(app) as client:
+        assert client.get("/api/leaderboard", params={"suite": 'main"\n[serve]'}).status_code == 422
+        assert client.get("/api/artifacts", params={"task": "../etc"}).status_code == 422
+
+        with client.websocket_connect("/ws/teleop") as sock:
+            sock.send_text(json.dumps({"type": "start", "worldmodel": "real", "init": 0}))
+            _ = sock.receive_text()  # ready
+            _ = sock.receive_text()  # frame 0 header
+            _ = sock.receive_bytes()  # frame 0 png
+
+            sock.send_text(json.dumps({"type": "action", "a": ["bad", 0.5], "seq": 1}))
+            # 读取期间可能穿插定时帧，直到收到 error
+            got_err = False
+            for _ in range(5):
+                msg = json.loads(sock.receive_text())
+                if msg.get("type") == "frame":
+                    _ = sock.receive_bytes()
+                    continue
+                if msg.get("type") == "error" and "合法数值" in msg["message"]:
+                    got_err = True
+                    break
+            assert got_err
+
+
+def test_concurrent_chat_on_same_session_returns_409(tmp_path):
+    import threading
+
+    cfg = _make_cfg(tmp_path)
+    _seed_workspace(cfg)
+    entered = threading.Event()
+    release = threading.Event()
+    calls = [0]
+
+    def slow_reply(_messages, _tools):
+        calls[0] += 1
+        if calls[0] == 2:
+            entered.set()
+            release.wait(timeout=5.0)
+        return "好的。"
+
+    def make_gw(c, _ws):
+        return Gateway(c.llm, models={"qwen7b": ScriptedModel("qwen7b", slow_reply)})
+
+    app = create_app(cfg, gateway_factory=make_gw)
+    with TestClient(app) as client:
+        first = client.post("/api/chat", json={"message": "第一句"})
+        assert first.status_code == 200
+        sid = first.json()["session_id"]
+
+        statuses: list[int] = []
+
+        def run_second():
+            statuses.append(
+                client.post("/api/chat", json={"message": "第二句", "session_id": sid}).status_code
+            )
+
+        t = threading.Thread(target=run_second)
+        t.start()
+        assert entered.wait(timeout=5.0)
+        conflict = client.post("/api/chat", json={"message": "并发冲突", "session_id": sid})
+        assert conflict.status_code == 409
+        release.set()
+        t.join(timeout=5.0)
+        assert statuses == [200]
+
+
+# ---- M3 神经仿真器集成：后台评测任务、并排对照遥操作、分环节延迟基准 ----
+
+
+def test_neural_worldmodel_in_jobs_teleop_compare_real_and_bench(tmp_path):
+    from roboarena.data.dataset import build_dataset
+    from roboarena.worldmodel.train import train_worldmodel
+
+    cfg = _make_cfg(
+        tmp_path,
+        "worldmodel.steps=10",
+        "worldmodel.eval_every=10",
+        "worldmodel.log_every=5",
+    )
+    _seed_workspace(cfg)
+    with Workspace(cfg.workspace.root) as ws:
+        build_dataset(ws, cfg)
+        train_worldmodel(ws, cfg, "wm-srv")
+
+        # 延迟基准输出 encode / predict / decode / read_task / sim_step / encode_png
+        bench = benchmark_latency(ws, cfg, sim="wm-srv", steps=6, warmup=1)
+        assert bench.sim == "wm-srv" and bench.achieved_hz > 0
+        assert [s.stage for s in bench.stages] == [
+            "encode",
+            "predict",
+            "decode",
+            "read_task",
+            "sim_step",
+            "encode_png",
+        ]
+
+    app = create_app(cfg)
+    with TestClient(app) as client:
+        # 1) POST /api/jobs 提交神经仿真器评测任务并跑完
+        sub = client.post("/api/jobs", json={"policy": "seek", "sim": "wm-srv", "suite": "main"})
+        assert sub.status_code == 202
+        job_id = sub.json()["id"]
+
+        deadline = time.monotonic() + 20.0
+        final = {}
+        while time.monotonic() < deadline:
+            final = client.get(f"/api/jobs/{job_id}").json()
+            if final["status"] in ("done", "failed"):
+                break
+            time.sleep(0.05)
+        assert final["status"] == "done" and final["payload"]["result"]["sim"] == "wm-srv"
+
+        board = client.get("/api/leaderboard", params={"suite": "main", "sim": "wm-srv"})
+        assert board.status_code == 200 and len(board.json()["rows"]) == 1
+
+        # 也给 seek 跑一次 real 评测，随后验证 /api/agreement 与 /api/openloop 返回完整 200 数据
+        sub_r = client.post("/api/jobs", json={"policy": "seek", "sim": "real", "suite": "main"})
+        assert sub_r.status_code == 202
+        r_job = sub_r.json()["id"]
+        while time.monotonic() < deadline:
+            st = client.get(f"/api/jobs/{r_job}").json()["status"]
+            if st in ("done", "failed"):
+                break
+            time.sleep(0.05)
+
+        agr = client.get("/api/agreement", params={"worldmodel": "wm-srv", "suite": "main"})
+        assert agr.status_code == 200
+        agr_data = agr.json()
+        assert agr_data["worldmodel"] == "wm-srv" and agr_data["n_policies"] >= 1
+        assert len(agr_data["points"]) == agr_data["n_policies"]
+
+        ol = client.get("/api/openloop", params={"worldmodel": "wm-srv", "horizon": 5, "n_episodes": 4})
+        assert ol.status_code == 200
+        ol_data = ol.json()
+        assert ol_data["worldmodel"] == "wm-srv" and len(ol_data["curve"]) == ol_data["horizon"]
+
+        # 2) WebSocket 遥操作：神经仿真器 + compare_real=true 并排双通道（通道 0 神经、通道 1 真实）
+        with client.websocket_connect("/ws/teleop") as sock:
+            sock.send_text(
+                json.dumps({"type": "start", "worldmodel": "wm-srv", "compare_real": True, "init": 0})
+            )
+            ready = json.loads(sock.receive_text())
+            assert ready["type"] == "ready" and ready["frame"] == [32, 32]
+
+            # 第 0 步：文本头 + 通道 0 PNG + 通道 1 PNG
+            f0 = json.loads(sock.receive_text())
+            b0_neural = sock.receive_bytes()
+            b0_real = sock.receive_bytes()
+            assert f0["type"] == "frame" and f0["step"] == 0 and f0["real_progress"] is not None
+            assert b0_neural[0] == 0 and b0_neural[1:9] == PNG_MAGIC
+            assert b0_real[0] == 1 and b0_real[1:9] == PNG_MAGIC
+
+            # 发送动作，等一帧步进
+            sock.send_text(json.dumps({"type": "action", "a": [0.8, 0.8], "seq": 3}))
+            f1 = json.loads(sock.receive_text())
+            b1_neural = sock.receive_bytes()
+            b1_real = sock.receive_bytes()
+            assert f1["type"] == "frame" and f1["step"] >= 1 and f1["real_progress"] is not None
+            assert b1_neural[0] == 0 and b1_neural[1:9] == PNG_MAGIC
+            assert b1_real[0] == 1 and b1_real[1:9] == PNG_MAGIC
+
+        # 3) Prometheus 指标包含 latent 后端的分环节耗时
+        metrics_text = client.get("/metrics").text
+        assert 'stage="predict"' in metrics_text and 'backend="latent"' in metrics_text
+        assert 'stage="decode"' in metrics_text and 'stage="read_task"' in metrics_text
+
+
+def test_spa_static_hosting_and_openapi_export(tmp_path, monkeypatch):
+    from roboarena.serve.openapi import export_openapi
+
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("<!doctype html><div id='root'>RoboArena SPA</div>", encoding="utf-8")
+    (dist / "assets" / "app.js").write_text("console.log('ok');", encoding="utf-8")
+    monkeypatch.setenv("ROBOARENA_WEB_DIR", str(dist))
+
+    cfg = _make_cfg(tmp_path)
+    app = create_app(cfg)
+    with TestClient(app) as client:
+        r_root = client.get("/")
+        assert r_root.status_code == 200 and "RoboArena SPA" in r_root.text
+        r_asset = client.get("/assets/app.js")
+        assert r_asset.status_code == 200 and "console.log" in r_asset.text
+        r_spa = client.get("/agreement")
+        assert r_spa.status_code == 200 and "RoboArena SPA" in r_spa.text
+        assert client.get("/api/does-not-exist").status_code == 404
+
+    schema_text = export_openapi(tmp_path / "openapi.json")
+    data = json.loads(schema_text)
+    assert "/api/agreement" in data["paths"] and "/api/openloop" in data["paths"]

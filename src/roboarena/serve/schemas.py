@@ -69,6 +69,67 @@ class LeaderboardOut(BaseModel):
     rows: list[LeaderboardRowOut]
 
 
+class PolicyPointOut(BaseModel):
+    policy: str
+    n_real: int
+    real_rate: float
+    real_ci_low: float
+    real_ci_high: float
+    real_max_progress: float
+    n_sim: int
+    sim_rate: float
+    sim_ci_low: float
+    sim_ci_high: float
+    sim_max_progress: float
+
+
+class MetricAgreementOut(BaseModel):
+    spearman_rho: float | None
+    ci_policy: list[float | None]
+    ci_init: list[float | None]
+    mmrv: float | None
+    bias: float | None
+    mae: float | None
+
+
+class AgreementOut(BaseModel):
+    task: str
+    suite: str
+    worldmodel: str
+    n_policies: int
+    max_steps: int | None
+    sim_progress_threshold: float | None
+    success_rate: MetricAgreementOut
+    max_progress: MetricAgreementOut
+    points: list[PolicyPointOut]
+
+
+class OpenLoopPointOut(BaseModel):
+    step: int
+    mse: float
+    psnr: float
+    copy_init_mse: float
+    copy_init_psnr: float
+    copy_prev_mse: float
+    progress_mae: float | None
+
+
+class OpenLoopOut(BaseModel):
+    task: str
+    worldmodel: str
+    dataset: str
+    dataset_fp: str
+    split: str
+    n_episodes: int
+    horizon: int
+    pixel_threshold: float
+    progress_threshold: float
+    trusted_horizon_pixel: int
+    trusted_horizon_progress: int
+    trusted_horizon: int
+    curve: list[OpenLoopPointOut]
+
+
 class MetricPointOut(BaseModel):
     step: int
     name: str

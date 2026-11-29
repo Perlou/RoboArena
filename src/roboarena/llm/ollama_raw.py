@@ -35,6 +35,9 @@ class OllamaRawModel:
         self._url = cfg.base_url.rstrip("/") + "/api/generate"
         self._client = make_client(cfg.base_url, timeout_s, transport)
 
+    def close(self) -> None:
+        self._client.close()
+
     def complete(
         self,
         messages: Sequence[Message],

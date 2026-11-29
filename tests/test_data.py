@@ -168,6 +168,43 @@ def test_split_keeps_groups_together_and_mixes_sources():
     assert (count("walk-", "train"), count("walk-", "val"), count("walk-", "test")) == (7, 2, 1)
 
 
+def test_split_stratifies_by_success_flag():
+    groups = [f"demo-{i}" for i in range(10)] + [f"roll-{i}" for i in range(30)]
+    succeeded = [False] * 10 + [True] * 20 + [False] * 10
+    a = split_groups(groups, 0.1, 0.1, np.random.default_rng(0), succeeded=succeeded)
+    succ_groups = {g for g, ok in zip(groups, succeeded, strict=True) if ok}
+    assert sum(a[g] == "val" for g in succ_groups) == 2
+    assert sum(a[g] == "test" for g in succ_groups) == 2
+    assert sum(a[g] == "train" for g in succ_groups) == 16
+
+
+def test_worldmodel_batch_window_alignment_and_boundaries():
+    from roboarena.data.frames import FrameStore
+
+    eps = _toy_episodes(n=4, steps=8, seed=7)
+    store = FrameStore.from_episodes(eps)
+    rng = np.random.default_rng(42)
+    batch = store.worldmodel_batch(rng, batch=16, context_frames=3, rollout_steps=4)
+    assert batch.frames.shape == (16, 7, 32, 32, 3) and batch.frames.dtype == np.uint8
+    assert batch.actions.shape == (16, 6, 2) and batch.actions.dtype == np.float32
+    assert batch.progress.shape == (16, 7) and batch.success.shape == (16, 7)
+    assert batch.labels["agent_pos"].shape == (16, 7, 2)
+
+    # 在刚好只有长度 == rollout_steps 的单回合上，锚点只能是 t=0：前 K 帧必须全是 o_0，动作前 K 项全是 a_0
+    short = _toy_episodes(n=1, steps=3, seed=9)
+    s_store = FrameStore.from_episodes(short)
+    wb = s_store.worldmodel_batch(np.random.default_rng(0), batch=4, context_frames=3, rollout_steps=3)
+    ep0 = short[0]
+    for i in range(4):
+        assert np.array_equal(wb.frames[i, 0], ep0.frames[0])
+        assert np.array_equal(wb.frames[i, 1], ep0.frames[0])
+        assert np.array_equal(wb.frames[i, 2], ep0.frames[0])
+        assert np.array_equal(wb.frames[i, 3], ep0.frames[1])
+        assert np.array_equal(wb.frames[i, 5], ep0.frames[3])
+        assert np.array_equal(wb.actions[i, :3], np.repeat(ep0.actions[:1], 3, axis=0))
+        assert np.array_equal(wb.actions[i, 3:], ep0.actions[1:])
+
+
 # ---- 数据集 ----
 
 

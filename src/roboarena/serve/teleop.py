@@ -1,7 +1,7 @@
 """遥操作 WebSocket 通道（FR-S3、FR-A4、FR-A5、架构 9.3 节）。
 
-M5a 阶段先接通真实仿真器（worldmodel="real"）以及握手鉴权、在线会话并发限制、
-服务端定频步进、PNG 二进制帧编码与指标埋点；M3 补齐神经仿真器与并排对照。
+支持真实仿真器（worldmodel="real"）与已登记的神经仿真器；
+使用神经仿真器且 compare_real=true 时，同步步进真实仿真器并通过通道 0（神经）与通道 1（真实）回传画面。
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from roboarena.core.log import get_logger
 from roboarena.core.seeding import derive_seed
 from roboarena.serve.auth import authenticate_websocket
 from roboarena.serve.metrics import ServiceMetrics
+from roboarena.sim import REAL, NeuralSim, build_simulator
 from roboarena.store.suites import load_suite
 from roboarena.store.workspace import Workspace
 from roboarena.tasks import get_task
@@ -80,18 +81,49 @@ def _select_init(
     return task.sample_inits(1, seed)[0]
 
 
-def _step_locked(sim: Simulator, lock: threading.Lock, action: np.ndarray) -> tuple[float, np.ndarray, float]:
+def _open_sim(ws_root: Any, task: Task, worldmodel: str) -> Simulator:
+    with Workspace(ws_root) as ws:
+        return build_simulator(ws, task, worldmodel, record_timings=True)
+
+
+def _step_locked(
+    sim: Simulator,
+    real_sim: Simulator | None,
+    lock: threading.Lock,
+    action: np.ndarray,
+) -> tuple[float, np.ndarray, float | None, np.ndarray | None, float, dict[str, float]]:
     t0 = time.perf_counter()
     with lock:
         res = sim.step(action[None])
-    return float(res.progress[0]), res.frames[0], (time.perf_counter() - t0) * 1000.0
+        model_ms = (time.perf_counter() - t0) * 1000.0
+        stages = dict(sim.last_timings_ms) if isinstance(sim, NeuralSim) else {}
+        real_prog: float | None = None
+        real_frame: np.ndarray | None = None
+        if real_sim is not None:
+            r_res = real_sim.step(action[None])
+            real_prog = float(r_res.progress[0])
+            real_frame = r_res.frames[0]
+    return float(res.progress[0]), res.frames[0], real_prog, real_frame, model_ms, stages
 
 
-def _reset_locked(sim: Simulator, lock: threading.Lock, init: InitState) -> tuple[float, np.ndarray, float]:
+def _reset_locked(
+    sim: Simulator,
+    real_sim: Simulator | None,
+    lock: threading.Lock,
+    init: InitState,
+) -> tuple[float, np.ndarray, float | None, np.ndarray | None, float, dict[str, float]]:
     t0 = time.perf_counter()
     with lock:
         res = sim.reset([init])
-    return float(res.progress[0]), res.frames[0], (time.perf_counter() - t0) * 1000.0
+        model_ms = (time.perf_counter() - t0) * 1000.0
+        stages = dict(sim.last_timings_ms) if isinstance(sim, NeuralSim) else {}
+        real_prog: float | None = None
+        real_frame: np.ndarray | None = None
+        if real_sim is not None:
+            r_res = real_sim.reset([init])
+            real_prog = float(r_res.progress[0])
+            real_frame = r_res.frames[0]
+    return float(res.progress[0]), res.frames[0], real_prog, real_frame, model_ms, stages
 
 
 async def handle_teleop(websocket: WebSocket) -> None:
@@ -122,6 +154,7 @@ async def handle_teleop(websocket: WebSocket) -> None:
     await websocket.accept(subprotocol=chosen_proto)
     session_id = secrets.token_hex(8)
     sim: Simulator | None = None
+    real_sim: Simulator | None = None
     ticker: asyncio.Task[None] | None = None
     send_lock = asyncio.Lock()
 
@@ -136,22 +169,43 @@ async def handle_teleop(websocket: WebSocket) -> None:
         current_init: InitState | None = None
         sim_lock = threading.Lock()
         started = False
+        primary_channel = CHANNEL_REAL
+        backend_label = "real"
 
         async def emit_frame(
-            result_step: int, seq: int, progress: float, frame: np.ndarray, model_ms: float
+            result_step: int,
+            seq: int,
+            progress: float,
+            frame: np.ndarray,
+            real_progress: float | None,
+            real_frame: np.ndarray | None,
+            model_ms: float,
+            stages: dict[str, float],
         ) -> None:
+            for stage_name, stage_ms in stages.items():
+                metrics.inference_seconds.labels(stage=stage_name, backend=backend_label).observe(
+                    stage_ms / 1000.0
+                )
             t_enc0 = time.perf_counter()
             png = await asyncio.to_thread(encode_png, frame)
+            real_png = await asyncio.to_thread(encode_png, real_frame) if real_frame is not None else None
             encode_ms = (time.perf_counter() - t_enc0) * 1000.0
             total_ms = model_ms + encode_ms
-            metrics.inference_seconds.labels(stage="encode_png", backend="real").observe(encode_ms / 1000.0)
+            metrics.inference_seconds.labels(stage="encode_png", backend=backend_label).observe(
+                encode_ms / 1000.0
+            )
             metrics.teleop_frame_seconds.observe(total_ms / 1000.0)
+            out_real_prog = (
+                round(progress, 5)
+                if primary_channel == CHANNEL_REAL
+                else (round(real_progress, 5) if real_progress is not None else None)
+            )
             header = {
                 "type": "frame",
                 "seq": seq,
                 "step": result_step,
                 "progress": round(progress, 5),
-                "real_progress": round(progress, 5),
+                "real_progress": out_real_prog,
                 "ms": {
                     "model": round(model_ms, 3),
                     "encode": round(encode_ms, 3),
@@ -160,7 +214,9 @@ async def handle_teleop(websocket: WebSocket) -> None:
             }
             async with send_lock:
                 await websocket.send_text(json.dumps(header, ensure_ascii=False))
-                await websocket.send_bytes(bytes([CHANNEL_REAL]) + png)
+                await websocket.send_bytes(bytes([primary_channel]) + png)
+                if real_png is not None:
+                    await websocket.send_bytes(bytes([CHANNEL_REAL]) + real_png)
 
         async def tick_loop() -> None:
             nonlocal step_index
@@ -171,10 +227,19 @@ async def handle_teleop(websocket: WebSocket) -> None:
                     break
                 action_snap = latest_action.copy()
                 seq_snap = latest_seq
-                progress, frame, model_ms = await asyncio.to_thread(_step_locked, sim, sim_lock, action_snap)
-                metrics.inference_seconds.labels(stage="sim_step", backend="real").observe(model_ms / 1000.0)
+                progress, frame, real_prog, real_frame, model_ms, stages = await asyncio.to_thread(
+                    _step_locked, sim, real_sim, sim_lock, action_snap
+                )
+                metrics.inference_seconds.labels(stage="sim_step", backend=backend_label).observe(
+                    model_ms / 1000.0
+                )
                 step_index += 1
-                await emit_frame(step_index, seq_snap, progress, frame, model_ms)
+                try:
+                    await emit_frame(
+                        step_index, seq_snap, progress, frame, real_prog, real_frame, model_ms, stages
+                    )
+                except (WebSocketDisconnect, RuntimeError):
+                    break
 
         while True:
             raw_msg = await websocket.receive_text()
@@ -198,19 +263,8 @@ async def handle_teleop(websocket: WebSocket) -> None:
                             )
                         )
                     continue
-                worldmodel = str(msg.get("worldmodel") or "real")
-                if worldmodel != "real":
-                    async with send_lock:
-                        await websocket.send_text(
-                            json.dumps(
-                                {
-                                    "type": "error",
-                                    "message": "神经仿真器在 M3 加入；当前支持 worldmodel='real'",
-                                },
-                                ensure_ascii=False,
-                            )
-                        )
-                    continue
+                worldmodel = str(msg.get("worldmodel") or REAL)
+                compare_real = bool(msg.get("compare_real", False))
                 init_val = msg.get("init")
                 suite_val = msg.get("suite")
                 try:
@@ -221,16 +275,27 @@ async def handle_teleop(websocket: WebSocket) -> None:
                         suite_name=str(suite_val) if suite_val is not None else None,
                         init_index=int(init_val) if init_val is not None else None,
                     )
+
+                    sim = await asyncio.to_thread(_open_sim, state.workspace_root, task, worldmodel)
                 except (RoboArenaError, ValueError) as exc:
                     async with send_lock:
                         await websocket.send_text(
                             json.dumps({"type": "error", "message": str(exc)}, ensure_ascii=False)
                         )
                     continue
-                sim = task.make_real_sim()
-                t0 = time.perf_counter()
-                first = await asyncio.to_thread(sim.reset, [current_init])
-                reset_ms = (time.perf_counter() - t0) * 1000.0
+
+                if worldmodel == REAL:
+                    primary_channel = CHANNEL_REAL
+                    backend_label = "real"
+                    real_sim = None
+                else:
+                    primary_channel = CHANNEL_NEURAL
+                    backend_label = sim.backend if isinstance(sim, NeuralSim) else "neural"
+                    real_sim = task.make_real_sim() if compare_real else None
+
+                progress, frame, real_prog, real_frame, reset_ms, stages = await asyncio.to_thread(
+                    _reset_locked, sim, real_sim, sim_lock, current_init
+                )
                 started = True
                 step_index = 0
                 ready = {
@@ -243,7 +308,7 @@ async def handle_teleop(websocket: WebSocket) -> None:
                 }
                 async with send_lock:
                     await websocket.send_text(json.dumps(ready, ensure_ascii=False))
-                await emit_frame(0, 0, float(first.progress[0]), first.frames[0], reset_ms)
+                await emit_frame(0, 0, progress, frame, real_prog, real_frame, reset_ms, stages)
                 ticker = asyncio.create_task(tick_loop())
 
             elif msg_type == "action":
@@ -265,10 +330,25 @@ async def handle_teleop(websocket: WebSocket) -> None:
                             )
                         )
                     continue
-                arr = np.asarray(raw_action, dtype=np.float32)
+                try:
+                    arr = np.asarray(raw_action, dtype=np.float32)
+                    seq_val = int(msg["seq"]) if "seq" in msg else latest_seq
+                except (TypeError, ValueError):
+                    async with send_lock:
+                        await websocket.send_text(
+                            json.dumps(
+                                {"type": "error", "message": "动作或序号必须是合法数值"}, ensure_ascii=False
+                            )
+                        )
+                    continue
+                if not np.isfinite(arr).all():
+                    async with send_lock:
+                        await websocket.send_text(
+                            json.dumps({"type": "error", "message": "动作必须为有限数值"}, ensure_ascii=False)
+                        )
+                    continue
                 latest_action = np.clip(arr, spec.action_low, spec.action_high)
-                if "seq" in msg:
-                    latest_seq = int(msg["seq"])
+                latest_seq = seq_val
 
             elif msg_type == "reset":
                 if not started or sim is None or current_init is None:
@@ -278,11 +358,11 @@ async def handle_teleop(websocket: WebSocket) -> None:
                         )
                     continue
 
-                progress, frame, reset_ms = await asyncio.to_thread(
-                    _reset_locked, sim, sim_lock, current_init
+                progress, frame, real_prog, real_frame, reset_ms, stages = await asyncio.to_thread(
+                    _reset_locked, sim, real_sim, sim_lock, current_init
                 )
                 step_index = 0
-                await emit_frame(0, latest_seq, progress, frame, reset_ms)
+                await emit_frame(0, latest_seq, progress, frame, real_prog, real_frame, reset_ms, stages)
 
             else:
                 async with send_lock:
@@ -303,5 +383,7 @@ async def handle_teleop(websocket: WebSocket) -> None:
                 pass
         if sim is not None:
             sim.close()
+        if real_sim is not None:
+            real_sim.close()
         tracker.release()
         log.info("遥操作会话结束", extra={"session": session_id})

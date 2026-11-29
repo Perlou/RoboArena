@@ -26,6 +26,10 @@ class TaskSpec:
     control_hz: float
     max_steps: int
     label_fields: dict[str, int] = field(default_factory=dict)  # 判定头要回归的量及其维度
+    success_threshold: float = 0.95  # 进度超过该阈值即判为成功
+    angle_fields: dict[str, tuple[int, ...]] = field(
+        default_factory=dict
+    )  # 周期性角度维度（弧度），训练判定头时用 sin/cos 回归并折回 (-π, π]
 
     @property
     def action_dim(self) -> int:

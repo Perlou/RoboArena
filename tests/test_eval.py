@@ -246,7 +246,7 @@ def test_eval_errors(cfg):
     ws = _setup(cfg)
     with pytest.raises(NotFoundError):
         service.run_eval(ws, cfg, "nobody")
-    with pytest.raises(RoboArenaError, match="M3"):
+    with pytest.raises(NotFoundError, match="世界模型"):
         service.run_eval(ws, cfg, "seek", sim="wm-latent")
     register_artifact(ws, task="pusht", name="other-task", kind="policy", backend="random", params={})
     with pytest.raises(RoboArenaError, match="属于任务 pusht"):

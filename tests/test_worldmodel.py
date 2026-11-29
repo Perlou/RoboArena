@@ -1,0 +1,235 @@
+"""世界模型测试（FR-W1、FR-W2、FR-M3）：玩具任务过拟合、角度周期读出、CPU 逐位续训、快照与 CLI。"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+import torch
+
+from roboarena.cli import main
+from roboarena.config import load_config
+from roboarena.core.errors import ConflictError, NotFoundError
+from roboarena.data.dataset import build_dataset
+from roboarena.eval import service
+from roboarena.store.registry import checkpoint_path, delete_artifact, get_artifact, register_artifact
+from roboarena.store.runs import read_metrics
+from roboarena.store.workspace import Workspace
+from roboarena.tasks.api import TaskSpec
+from roboarena.worldmodel import build_worldmodel, list_worldmodel_backends
+from roboarena.worldmodel.latent import LatentWorldModel
+from roboarena.worldmodel.train import train_worldmodel
+
+from .conftest import QUICK
+
+
+def _quick_cfg(tmp_path: Path, *extra: str):
+    return load_config(QUICK, [f'workspace.root="{tmp_path / "ws"}"', *extra])
+
+
+def test_worldmodel_registry_lists_latent():
+    assert "latent" in list_worldmodel_backends()
+    with pytest.raises(NotFoundError, match="世界模型后端"):
+        build_worldmodel(
+            "nope",
+            TaskSpec("x", (32, 32, 3), np.zeros(2, np.float32), np.ones(2, np.float32), 10.0, 10),
+            {},
+            None,
+        )
+
+
+def test_cyclic_angle_readout_wraps_into_principal_range():
+    spec = TaskSpec(
+        name="angle_test",
+        frame_shape=(32, 32, 3),
+        action_low=np.zeros(2, dtype=np.float32),
+        action_high=np.ones(2, dtype=np.float32),
+        control_hz=10.0,
+        max_steps=10,
+        label_fields={"pose": 3},
+        angle_fields={"pose": (2,)},
+    )
+    model = LatentWorldModel(
+        spec,
+        context_frames=2,
+        latent_channels=8,
+        ae_width=8,
+        d_model=16,
+        n_heads=2,
+        n_layers=1,
+        readout_hidden=16,
+    )
+    opt = torch.optim.AdamW(model.parameters(), lr=3e-3)
+    torch.manual_seed(0)
+    z = torch.randn(4, 8, 4, 4)
+    # 故意喂入超出 (-π, π] 的累计转角（如 -10.5 与 +7.1）；线性目标在标准化尺度 O(1)
+    raw_angles = torch.tensor([-10.5, -4.0, 0.5, 7.1], dtype=torch.float32)
+    target_xy = torch.tensor([[-1.0, -0.5], [-0.3, 0.2], [0.4, 0.7], [1.1, 1.3]], dtype=torch.float32)
+    for _ in range(150):
+        raw = model.read_raw(z)
+        part = raw["labels"]["pose"]
+        loss = (
+            torch.nn.functional.mse_loss(part["linear"], target_xy)
+            + torch.nn.functional.mse_loss(part["sin"], torch.sin(raw_angles)[:, None])
+            + torch.nn.functional.mse_loss(part["cos"], torch.cos(raw_angles)[:, None])
+        )
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+
+    with torch.inference_mode():
+        out = model.read_task(z)["pose"]
+    assert out.shape == (4, 3) and out.dtype == torch.float32
+    angles_out = out[:, 2]
+    assert bool(((angles_out >= -np.pi) & (angles_out <= np.pi)).all())
+    circ_err = torch.atan2(torch.sin(angles_out - raw_angles), torch.cos(angles_out - raw_angles)).abs()
+    assert float(circ_err.max().item()) < 0.05
+
+
+def test_train_worldmodel_beats_copy_baseline_and_reports_readout(tmp_path):
+    cfg = _quick_cfg(
+        tmp_path,
+        "data.n_demos=16",
+        "data.n_replay=16",
+        "data.n_random_walk=16",
+        "worldmodel.latent_channels=24",
+        "worldmodel.ae_width=24",
+        "worldmodel.d_model=64",
+        "worldmodel.steps=320",
+        "worldmodel.eval_every=160",
+        "worldmodel.log_every=80",
+        "worldmodel.snapshots=[160]",
+        "worldmodel.batch=16",
+        "worldmodel.lr=3e-3",
+        "worldmodel.warmup=15",
+        "worldmodel.high_progress_prob=0.0",
+    )
+    with Workspace(cfg.workspace.root) as ws:
+        build_dataset(ws, cfg)
+        art = train_worldmodel(ws, cfg, "wm-toy")
+        assert art.kind == "worldmodel" and art.backend == "latent" and art.task == "toy"
+        # 快照也被独立登记
+        snap = get_artifact(ws, "wm-toy-step160", kind="worldmodel")
+        assert snap.params["steps"] == 160
+
+        assert art.run_id is not None
+        report = json.loads((ws.root / "runs" / art.run_id / "val_report.json").read_text(encoding="utf-8"))
+        # FR-W1：一步预测误差严格优于复制上一帧基线
+        assert report["val_1step_mse"] < report["val_copy_mse"]
+        assert report["val_1step_better_than_copy"] is True
+        assert report["val_recon_psnr"] > 20.0
+        # FR-W2：真实画面验证集上的判定头误差报告完整且已收敛
+        readout = report["readout"]
+        assert readout["n_progress_frames"] > 0
+        assert readout["progress_mae"] is not None and readout["progress_mae"] < 0.22
+        assert 0.0 <= readout["success_agreement"] <= 1.0
+        assert readout["label_mae"]["agent_pos"] is not None and readout["label_mae"]["agent_pos"] < 0.20
+
+        # 保留名 real 与重名都会被拒绝
+        with pytest.raises(ConflictError, match="real"):
+            train_worldmodel(ws, cfg, "real")
+        with pytest.raises(ConflictError, match="已被占用"):
+            train_worldmodel(ws, cfg, "wm-toy")
+
+
+def test_worldmodel_cpu_resume_is_bitwise_identical(tmp_path):
+    """FR-M3：CPU 上中断后续训与连续训练的权重和验证指标逐位一致。"""
+    cfg_a = load_config(
+        QUICK,
+        [
+            f'workspace.root="{tmp_path / "ws_a"}"',
+            "worldmodel.steps=20",
+            "worldmodel.eval_every=10",
+            "worldmodel.log_every=5",
+        ],
+    )
+    cfg_b = load_config(
+        QUICK,
+        [
+            f'workspace.root="{tmp_path / "ws_b"}"',
+            "worldmodel.steps=20",
+            "worldmodel.eval_every=10",
+            "worldmodel.log_every=5",
+        ],
+    )
+
+    with Workspace(cfg_a.workspace.root) as wsa:
+        build_dataset(wsa, cfg_a)
+        art_a = train_worldmodel(wsa, cfg_a, "wm-cont")
+        state_a = torch.load(checkpoint_path(wsa, art_a), map_location="cpu", weights_only=True)
+        assert art_a.run_id is not None
+        metrics_a = read_metrics(wsa.root / "runs" / art_a.run_id)
+
+    class _Interrupt(BaseException):
+        pass
+
+    with Workspace(cfg_b.workspace.root) as wsb:
+        build_dataset(wsb, cfg_b)
+
+        def stop_at_10(step: int) -> None:
+            if step == 10:
+                raise _Interrupt()
+
+        with pytest.raises(_Interrupt):
+            train_worldmodel(wsb, cfg_b, "wm-cont", on_step=stop_at_10)
+        run_id = wsb.db.execute("SELECT id FROM runs WHERE kind = 'train_wm'").fetchone()["id"]
+        art_b = train_worldmodel(wsb, cfg_b, "", resume=run_id)
+        state_b = torch.load(checkpoint_path(wsb, art_b), map_location="cpu", weights_only=True)
+        metrics_b = read_metrics(wsb.root / "runs" / run_id)
+
+    assert set(state_a) == set(state_b)
+    for k in state_a:
+        assert torch.equal(state_a[k], state_b[k]), f"参数 {k} 在续训后不一致"
+
+    # 除了计时指标 steps_per_sec 外，所有损失与验证指标完全相等
+    def filt(ms):
+        return [(m["step"], m["name"], round(m["value"], 7)) for m in ms if m["name"] != "steps_per_sec"]
+
+    assert filt(metrics_a) == filt(metrics_b)
+
+
+def test_cli_train_worldmodel_eval_bench_and_delete(tmp_path, capsys):
+    base = [
+        "--config",
+        str(QUICK),
+        "--set",
+        f'workspace.root="{tmp_path / "ws"}"',
+        "--set",
+        "worldmodel.steps=15",
+        "--set",
+        "worldmodel.eval_every=15",
+    ]
+    assert main(["data", "build", *base]) == 0
+    assert main(["data", "suite", *base]) == 0
+    assert main(["policy", "add", "--name", "seek", "--backend", "toy_seek", *base]) == 0
+    capsys.readouterr()
+
+    assert main(["train", "worldmodel", "--name", "wm-cli", *base]) == 0
+    out = capsys.readouterr().out
+    assert "已训练并登记世界模型 wm-cli" in out and "一步 MSE" in out
+
+    assert main(["eval", "run", "--policy", "seek", "--sim", "wm-cli", *base]) == 0
+    assert "seek @ wm-cli" in capsys.readouterr().out
+
+    assert main(["eval", "leaderboard", "--sim", "wm-cli", *base]) == 0
+    assert "仿真器 wm-cli" in capsys.readouterr().out
+
+    assert main(["bench", "--sim", "wm-cli", "--steps", "5", "--warmup", "1", *base]) == 0
+    bench_out = capsys.readouterr().out
+    for stage in ("encode", "predict", "decode", "read_task", "encode_png"):
+        assert stage in bench_out
+
+    # 删除世界模型时一并清理以它为 sim 的评测记录
+    with Workspace(tmp_path / "ws") as ws:
+        removed = delete_artifact(ws, "wm-cli")
+        assert removed == 1
+        assert ws.db.execute("SELECT COUNT(*) FROM evals WHERE sim = 'wm-cli'").fetchone()[0] == 0
+
+    # 任务不匹配的世界模型被 eval 拒绝
+    cfg = _quick_cfg(tmp_path)
+    with Workspace(cfg.workspace.root) as ws:
+        register_artifact(ws, task="pusht", name="wm-pusht", kind="worldmodel", backend="latent", params={})
+        with pytest.raises(Exception, match="属于任务 pusht"):
+            service.run_eval(ws, cfg, "seek", sim="wm-pusht")

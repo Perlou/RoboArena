@@ -199,3 +199,18 @@ def test_serve_config_defaults_and_validation():
     ]:
         with pytest.raises(ConfigError, match=msg):
             load_config(overrides=[override])
+
+
+def test_worldmodel_config_defaults_and_validation():
+    wm = Config().worldmodel
+    assert (wm.backend, wm.context_frames, wm.rollout_steps) == ("latent", 4, 4)
+    for override, msg in [
+        ('worldmodel.backend="diffusion"', "worldmodel.backend 应为 latent 之一"),
+        ("worldmodel.context_frames=0", "worldmodel.context_frames 应大于 0"),
+        ("worldmodel.d_model=101", "必须能被 n_heads"),
+        ("worldmodel.n_heads=5", "必须能被 n_heads"),
+        ("worldmodel.lr=0", "worldmodel.lr 与 grad_clip 应大于 0"),
+        ("worldmodel.high_progress_prob=1.5", "worldmodel.high_progress_prob 应在"),
+    ]:
+        with pytest.raises(ConfigError, match=msg):
+            load_config(overrides=[override])

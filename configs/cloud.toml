@@ -1,0 +1,57 @@
+# 云端 GPU（如 RTX 4090）的放大规模配置（FR-M5、架构第 2/10 节）。
+[task]
+name = "pusht"
+
+[data]
+name = "full"
+n_demos = -1
+n_replay = 600
+n_random_walk = 400
+random_walk_steps = 150
+batch = 32
+rollouts = ["zoo"]
+
+[policy]
+steps = 40000
+batch = 256
+width = 64
+hidden = 512
+snapshots = [1000, 2000, 5000, 10000, 20000]
+
+[diffusion]
+steps = 40000
+batch = 256
+width = 64
+hidden = 512
+snapshots = [5000, 10000, 20000]
+ema = 0.999
+
+[zoo]
+diffusion = true
+base = "bc"
+n_demos = [10, 25, 50, 100]
+exec_noise = [0.02, 0.05, 0.1]
+
+[worldmodel]
+dataset = "full"
+context_frames = 4
+rollout_steps = 8
+latent_channels = 64
+ae_width = 64
+d_model = 256
+n_heads = 8
+n_layers = 6
+readout_hidden = 256
+steps = 40000
+batch = 64
+lr = 6e-4
+warmup = 1000
+log_every = 100
+eval_every = 2000
+val_batches = 40
+snapshots = [5000, 10000, 20000]
+
+[eval]
+n_inits = 100
+batch = 32
+n_exec = 4

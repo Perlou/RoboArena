@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  backend:
+    name: Backend (ruff, pyright, pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen
+      - run: uv run ruff format --check .
+      - run: uv run ruff check .
+      - run: uv run pyright
+      - run: uv run pytest -q
+
+  frontend:
+    name: Frontend (OpenAPI sync, lint, tsc, vitest, build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+      - run: uv sync --frozen
+      - run: npm --prefix web ci
+      # 重新由后端 OpenAPI 导出并生成 TypeScript 类型，若与入库文件不一致则失败（FR-U7）
+      - name: Verify OpenAPI TypeScript types are up to date
+        run: |
+          uv run python -m roboarena.serve.openapi web/openapi.json
+          npm --prefix web run gen:api
+          git diff --exit-code web/openapi.json web/src/api/schema.d.ts
+      - run: npm --prefix web run lint
+      - run: npm --prefix web run typecheck
+      - run: npm --prefix web run test
+      - run: npm --prefix web run build
+
+  e2e-smoke:
+    name: E2E Smoke (toy pipeline + live API check)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen
+      - name: Run full toy pipeline and verify live service
+        run: |
+          WS="$RUNNER_TEMP/roboarena-e2e"
+          ROBOARENA_QUICK=1 uv run roboarena pipeline \
+            --worldmodel wm-smoke \
+            --horizon 6 \
+            --episodes 4 \
+            --set "workspace.root=\"$WS\"" \
+            --set "policy.steps=15" \
+            --set "policy.eval_every=15" \
+            --set "policy.snapshots=[]" \
+            --set "zoo.diffusion=false" \
+            --set "worldmodel.steps=20" \
+            --set "worldmodel.eval_every=20"
+          test -f "$WS/reports/wm-smoke/REPORT.md"
+          ROBOARENA_QUICK=1 uv run roboarena serve --host 127.0.0.1 --port 18080 --auth off --set "workspace.root=\"$WS\"" &
+          SRV_PID=$!
+          trap "kill $SRV_PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/api/health/live > /dev/null; then
+              break
+            fi
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:18080/api/health/ready | grep -q '"ready"'
+          curl -fsS "http://127.0.0.1:18080/api/leaderboard?suite=main&sim=real" | grep -q '"rows"'
+          curl -fsS "http://127.0.0.1:18080/api/agreement?worldmodel=wm-smoke&suite=main" | grep -q '"wm-smoke"'
+
+  image:
+    name: Docker Image Build & Healthcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t roboarena:ci .
+      - name: Start container and verify /api/health/live
+        run: |
+          docker run -d --name roboarena-ci -p 18081:8000 roboarena:ci
+          trap "docker rm -f roboarena-ci || true" EXIT
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:18081/api/health/live | grep -q '"ok"'; then
+              exit 0
+            fi
+            sleep 0.5
+          done
+          docker logs roboarena-ci
+          exit 1

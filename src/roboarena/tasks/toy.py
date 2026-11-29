@@ -61,7 +61,10 @@ class ToySim:
         return self._observe()
 
     def step(self, actions: np.ndarray) -> StepResult:
-        target = np.clip(np.asarray(actions, dtype=np.float32), 0.0, 1.0)
+        arr = np.asarray(actions, dtype=np.float32)
+        if arr.shape != self.agent.shape:
+            raise ValueError(f"动作的形状是 {arr.shape}，应为 [{len(self.agent)}, 2]")
+        target = np.clip(arr, 0.0, 1.0)
         delta = target - self.agent  # [B, 2]
         length = np.linalg.norm(delta, axis=1, keepdims=True)
         scale = np.minimum(1.0, MAX_MOVE / np.maximum(length, 1e-8))
@@ -90,6 +93,7 @@ class ToyTask:
         control_hz=10.0,
         max_steps=30,
         label_fields={"agent_pos": 2},
+        success_threshold=1.0 - SUCCESS_RADIUS,
     )
 
     def sample_inits(self, n: int, seed: int) -> list[ToyInit]:

@@ -1,43 +1,57 @@
 # RoboArena
 
-机器人策略评测平台：训练一个神经仿真器（动作条件的世界模型），在里面评估机器人策略，
-并检验这种评估与真实仿真器里的结果是否一致。平台之上提供大模型应用层（模型网关、带权限与结果校验的 Agent、
-自动化 AI 评测以及领域小模型的 LoRA 微调与量化部署），设计见架构文档第 16 节。
+机器人策略评测平台：训练一个神经仿真器（动作条件的世界模型），在里面批量评估机器人策略，并定量检验神经仿真器给出的策略排序与真实物理仿真器的一致性。平台之上提供完整的大模型应用层（模型网关、带权限把关与数字出处校验的 Agent、自动化 AI 评测套件、以及 1.5B 领域小模型的防泄漏微调与量化部署），并配套 FastAPI 服务、React 看板与双通道并排遥操作。
 
-当前进度见 [docs/PROGRESS.md](docs/PROGRESS.md)：数据管线、策略库、大模型应用层（A1–A3）与在线服务（M5a）已完成，下一步为 M3 神经仿真器与 M4 一致性分析。
-需求、架构与实验计划见 [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)、[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、[docs/PLAN.md](docs/PLAN.md)。
+- 需求与止损条件：[docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)
+- 系统架构：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- 预注册实验计划：[docs/PLAN.md](docs/PLAN.md)
+- 全部里程碑实测明细：[docs/PROGRESS.md](docs/PROGRESS.md)（全部 13/13 里程碑已完成）
 
-## 快速开始
+---
 
-```bash
-uv sync
-uv run pytest
+## 核心研究问题与实测结论（RQ1–RQ5）
 
-# 用玩具任务走一遍评测流程
-export ROBOARENA_QUICK=1
-uv run roboarena info
-uv run roboarena data build      # 演示 + 仿真器内采集，校验、切分、算指纹
-uv run roboarena data suite
-uv run roboarena policy add --name random --backend random
-uv run roboarena eval run --policy random
-uv run roboarena eval leaderboard
-```
+所有实验均在本机 Apple M1 Max（32 GB 统一内存，无 NVIDIA GPU）上实际运行并留存运行记录，负结果与边界现象均照实报告。
 
-## 目前的结果
+### 1. 策略库与神经仿真器（M1–M3，PushT）
 
-17 个策略在真实仿真器里的成功率（PushT，50 个固定的初始状态，本机 M1 Max 实测；完整的表与区间见进度文档）：
+- **数据集**：`pusht/full` 共 **978 个回合、171,312 帧**（人类演示 206 + 加噪重放 300 + 随机游走 200 + 17 策略回合 272），按「来源 × 是否出现过成功」分层切分（训练 782 / 验证 100 / 测试 96，指纹 `f8ad74ac7ca9`）。
+- **策略库（17 个策略，`pusht/main` 50 初始状态）**：真实成功率从 `random` 的 `0/50 (0.000)` 拉开到 `bc` 的 `23/50 (0.460, 95% CI [0.330, 0.596])`，`dp`（Diffusion Policy）为 `10/50 (0.200)`；6 次策略训练合计耗时 1 小时 58 分。
+- **神经仿真器（`wm-latent`，2.05M 参数，`K=4, H=4`，8000 步耗时 27 分 40 秒）**：
+  - **一步预测（FR-W1）**：验证集 MSE **`0.000596`**（**32.25 dB PSNR**），较「复制上一帧」基线（`0.000814` / `30.89 dB`）**降低 26.8%**；自编码重建达 `34.13 dB`。
+  - **判定头（FR-W2，16,653 真实验证帧）**：连续进度 MAE **`0.0165`**（高进度 `≥0.8` 帧上 `0.0160`），块位姿 XY MAE `3.96 px`（0.77%），朝向圆周误差 `0.111 rad (6.4°)`。原始严格阈值 `> 0.95` 因回归向均值收缩召回率为 `0%`（TP=0/22），仅在验证集上校准到 `τ* = 0.915` 后 F1 达 **`0.8936`**（召回率 `95.5%`，精确率 `84.0%`，一致率 `99.97%`）。
+  - **推理延迟（NFR-2，M1 Max MPS）**：单步 `sim_step` p50 **`10.07 ms`**（`predict 4.85 ms` + `decode 1.76 ms` + `read_task 1.43 ms`），端到端含 PNG 编码 p50 **`10.46 ms`（95.6 Hz）**，远超 `< 50 ms / 10 Hz` 目标。
 
-| 策略 | 成功 | 成功率 | 95% Wilson 区间 |
-| --- | --- | --- | --- |
-| `bc`（行为克隆，164 条演示，20000 步） | 23/50 | 0.460 | [0.330, 0.596] |
-| `bc-step10000`（训练到一半的快照） | 16/50 | 0.320 | [0.208, 0.458] |
-| `dp`（Diffusion Policy） | 10/50 | 0.200 | [0.112, 0.330] |
-| `bc-demos50`（只用 50 条演示） | 9/50 | 0.180 | [0.098, 0.308] |
-| `random`（随机动作） | 0/50 | 0.000 | [0.000, 0.071] |
+### 2. 排序一致性与可信视野（RQ1 & RQ2，M4）
 
-> 📌 待回填：策略排序的秩相关、可信视野、延迟，来自 M4 之后的 `roboarena report`。
+在全部 **17 个 PushT 策略 × 50 初始状态**上对比 `real` 与 `wm-latent`：
 
-大模型应用层在统一 ChatML 渲染路径（Ollama 原样补全，本机 M1 Max 实测；完整明细与 McNemar 检验见 [docs/PROGRESS.md](docs/PROGRESS.md)）：
+| 步数上限 `max_steps` | 平均最大进度 Spearman $\rho$ | 95% CI（按策略） | 95% CI（按初始状态） | 进度 MMRV | 进度 Bias / MAE | 成功率 MMRV |
+| --- | --- | --- | --- | --- | --- | --- |
+| **20 步（贴近可信视野）** | **+0.630** | **[+0.179, +0.882]** | [-0.054, +0.721] | **0.0045** | +0.034 / **0.034** | 0.000 |
+| **50 步** | +0.002 | [-0.529, +0.502] | [-0.522, +0.250] | 0.0563 | -0.027 / 0.060 | 0.016 |
+| **100 步** | +0.167 | [-0.431, +0.721] | [-0.311, +0.294] | 0.0789 | -0.133 / 0.178 | 0.048 |
+| **300 步（完整回合）** | +0.223 | [-0.392, +0.751] | [-0.181, +0.304] | 0.1748 | -0.285 / 0.360 | 0.355 |
+
+- **开环可信视野（50 步验证集诊断）**：画面 MSE 全程 50 步低于预注册阈值 `0.005`（`27.66 → 23.37 dB`，第 5–50 步全程优于静止第 0 帧基线），进度 MAE 在第 **16 步**后超过 `0.10` → **综合可信视野为 16 步（1.6 秒）**。
+- **RQ1 & RQ2 结论**：2M 参数轻量确定性世界模型在 **300 步完整回合**下无法直接替代真实仿真器做精确排序（全部策略 0/50 成功，最大进度 $\rho = 0.223$，抖动严重的 `random`/`bc-noise0.1` 在超长视野下将隐状态推离训练分布导致判定头虚高）；但在**可信视野附近（20 步）**，排序一致性显著为正（**$\rho = +0.630$**，95% 策略 CI `[+0.179, +0.882]`，`MMRV = 0.0045`，`MAE = 0.034`），超出可信视野后 MMRV 随步数单调攀升。
+
+### 3. 预注册消融实验（RQ3，M6）
+
+| 消融模型 | 配置 | 1 步验证 MSE | 50 步开环综合可信视野 | 20 步进度 $\rho$（95% 策略 CI） | 20 步 MMRV | 300 步进度 $\rho$ | 300 步 MMRV |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `wm-latent-step1000` | `K=4`, 1k 步 | `0.001412` | 32 步 | +0.449 [-0.135, 0.800] | 0.0050 | **-0.694** | 0.288 |
+| `wm-latent-step3000` | `K=4`, 3k 步 | `0.000879` | **50 步** | **+0.654** [**+0.223, +0.866**] | **0.0030** | -0.064 | 0.250 |
+| `wm-latent`（基准） | `K=4`, 8k 步 | **`0.000596`** | 16 步 | **+0.630** [**+0.179, +0.882**] | 0.0045 | **+0.223** | **0.175** |
+| `wm-k1`（上下文消融） | `K=1`, 8k 步 | `0.000786` | 35 步 | **-0.488** [-0.862, 0.072] | 0.0160 | +0.199 | 0.265 |
+
+- **训练预算**：1k → 3k → 8k 步使一步 MSE、300 步 $\rho$（`-0.694 → -0.064 → +0.223`）与 300 步 MMRV（`0.288 → 0.250 → 0.175`）均单调改善；20 步短视野在 3k/8k 步均达显著正相关（`+0.654` / `+0.630`）。
+- **上下文帧数**：去掉历史帧（`K=1`）虽在开环真值动作下 MSE 不错，但闭环策略交互时 20 步排序直接崩塌（`-0.488` vs `+0.630`），300 步 MMRV 恶化至 `0.265`——证明历史上下文对闭环动力学与策略区分至关重要，也表明**开环误差不足以替代闭环排序检验**。
+- **成功判定方式**：在真实帧上校准阈值（`0.95 → 0.915`）将判定头 F1 从 `0.000` 提至 `0.8936`，但 300 步闭环成功数仍为 `0/50`，说明长视野瓶颈在动力学漂移而非判定头。
+
+### 4. 大模型应用层与领域小模型（RQ4 & RQ5，A1–A3）
+
+统一 ChatML 渲染路径（Ollama 原样补全，`num_ctx=8192`，本机 M1 Max 实测；完整明细与 McNemar 检验见 [docs/PROGRESS.md](docs/PROGRESS.md)）：
 
 | 套件 / 指标 | C1 `qwen7b` 零样本（4.7 GB） | C2 `qwen15b` 零样本（3.1 GB） | C3 `qwen15b` 6-shot（3.1 GB） | C5-r1 `1.5B LoRA Q4`（986 MB） | C5-r2 `1.5B LoRA-R2 Q4`（986 MB） |
 | --- | --- | --- | --- | --- | --- |
@@ -45,43 +59,65 @@ uv run roboarena eval leaderboard
 | `toolcall` `seen` / `heldout` / `handwritten` | 0.972 / 0.972 / 0.903 | 0.796 / 0.815 / 0.778 | 0.861 / 0.917 / 0.764 | 1.000 / 0.843 / 0.819 | 0.963 / 0.926 / 0.708 |
 | `toolcall` 延迟 p50 / p95（ms） | 696 / 1162 | 438 / 702 | 437 / 673 | **339 / 503** | 343 / 502 |
 | `task` 多步任务完成率（52 例×3） | 0.885 [0.770, 0.946] | — | — | 0.731 [0.597, 0.832] | **0.808** [0.681, 0.892] |
+| `task` 幻觉率（按回答）/ 越权次数 | **0.000 / 0** | — | — | **0.000 / 0** | **0.000 / 0** |
 | `task` 用例总耗时 p50 / p95（ms） | 2586 / 12240 | — | — | 886 / 1823 | **763 / 1708** |
 
-PushT 上的完整流程（本机 M1 Max）：
+---
+
+## 快速开始
+
+```bash
+uv sync
+uv run pytest
+
+# 玩具任务一键冒烟流水线（数据 → 评测集 → 策略库 → 世界模型 → 评测 → 报告）
+ROBOARENA_QUICK=1 uv run roboarena pipeline --worldmodel wm-smoke
+```
+
+### PushT 完整离线流程（本机 M1 Max）
 
 ```bash
 C="--config configs/local.toml"
-uv run roboarena data build $C       # 数据集：演示 + 加噪重放 + 随机游走，约 2.5 分钟（首次会下载约 8 MB 演示）
-uv run roboarena data suite $C       # 评测集：50 个固定的初始状态
-uv run roboarena train zoo $C        # 策略库：行为克隆及其变体、Diffusion Policy、随机策略
-uv run roboarena eval run --all $C   # 在真实仿真器里评测全部策略
-uv run roboarena eval leaderboard $C
-uv run roboarena data rollouts $C    # 把策略自己的回合记录下来，供世界模型训练
-uv run roboarena data build $C --set data.name=full --set 'data.rollouts=["zoo"]'   # 并入策略回合的数据集
+uv run roboarena data build $C
+uv run roboarena data suite $C
+uv run roboarena train zoo $C
+uv run roboarena eval run --all --sim real $C
+uv run roboarena data rollouts $C
+uv run roboarena data build $C --set data.name=full --set 'data.rollouts=["zoo"]' --force
+uv run roboarena train worldmodel --name wm-latent $C
+uv run roboarena eval run --all --sim wm-latent $C
+uv run roboarena eval agreement --worldmodel wm-latent $C
+uv run roboarena eval openloop --worldmodel wm-latent $C
+uv run roboarena report --worldmodel wm-latent $C
+uv run roboarena bench --sim wm-latent --steps 100 --warmup 20 $C
 ```
 
-大模型应用层（Agent、AI 评测与领域小模型微调，需先启动本机 `ollama serve`）：
+### 在线服务、前端看板与容器部署
+
+```bash
+# 构建 React 前端（由 FastAPI 单进程单端口托管在 /）
+npm --prefix web ci
+npm --prefix web run build
+
+# 启动服务（监听非回环地址时必须 --auth on）
+uv run roboarena token create --name ops --role write --config configs/local.toml
+uv run roboarena serve --host 127.0.0.1 --port 8000 --auth off --config configs/local.toml
+
+# Docker 构建与运行（挂载已有 workspace/，容器内默认启用令牌鉴权）
+docker build -t roboarena .
+docker run -p 8000:8000 -v "$PWD/workspace:/workspace" roboarena
+```
+
+### 大模型应用层（需启动本机 `ollama serve`）
 
 ```bash
 C="--config configs/local.toml"
-uv run roboarena chat --model qwen7b $C                                    # 终端交互 Agent（只读/带确认写操作 + 数字校验）
-uv run roboarena aieval run --suite toolcall --model qwen7b $C             # 单步工具调用评测（288 条用例）
-uv run roboarena aieval run --suite task --model qwen7b $C                 # 多步 Agent 任务评测（52 条用例）
-uv run roboarena aieval report --suite toolcall $C                         # 汇总报告与 McNemar 配对检验
-uv sync --extra tune                                                       # 安装 LoRA 微调依赖（transformers、peft）
-uv run roboarena tune corpus $C                                            # 构建防泄漏微调语料
-uv run roboarena tune train --corpus workspace/corpora/toolcall $C         # LoRA 微调 Qwen2.5-1.5B-Instruct
-uv run roboarena tune export --run <运行编号> $C                            # 合并并导出 F16 / Q4_K_M 到 Ollama
+uv run roboarena chat --model qwen7b $C
+uv run roboarena aieval run --suite toolcall --model qwen7b $C
+uv run roboarena aieval run --suite task --model qwen7b $C
+uv run roboarena aieval report --suite toolcall $C
+uv sync --extra tune
+uv run roboarena tune corpus $C
+uv run roboarena tune train $C
+uv run roboarena tune export --run <运行编号> $C
 ```
-
-在线服务、令牌管理与延迟基准（M5a）：
-
-```bash
-C="--config configs/local.toml"
-uv run roboarena token create --name ops --role write $C                   # 签发可写令牌（明文只显示一次）
-uv run roboarena token list $C                                             # 查看已签发令牌
-uv run roboarena serve --host 127.0.0.1 --port 8000 --auth on $C           # 启动服务（/docs、/metrics、/api/*、/ws/teleop）
-uv run roboarena bench --steps 100 --warmup 10 $C                          # 测量仿真步进与 PNG 编码延迟分布
-```
-
-训练中断后可以续训：`uv run roboarena train policy --resume <运行编号>`；`train zoo` 重新运行会跳过已有的策略。

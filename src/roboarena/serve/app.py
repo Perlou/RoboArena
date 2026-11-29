@@ -7,17 +7,20 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import secrets
+import threading
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from roboarena import __version__
 from roboarena.agent.chat import open_chat
@@ -25,6 +28,8 @@ from roboarena.config import Config, with_overrides
 from roboarena.core.device import get_device
 from roboarena.core.errors import ConflictError, ModelError, NotFoundError, RoboArenaError
 from roboarena.core.log import get_logger, trace_id_var
+from roboarena.eval import agreement as eval_agreement
+from roboarena.eval import openloop as eval_openloop
 from roboarena.eval import service as eval_service
 from roboarena.llm.gateway import Gateway
 from roboarena.serve.auth import (
@@ -36,6 +41,7 @@ from roboarena.serve.auth import (
 )
 from roboarena.serve.metrics import PROMETHEUS_CONTENT_TYPE, ServiceMetrics
 from roboarena.serve.schemas import (
+    AgreementOut,
     ArtifactOut,
     ChatRequestIn,
     ChatSessionOut,
@@ -48,6 +54,7 @@ from roboarena.serve.schemas import (
     LeaderboardRowOut,
     LiveOut,
     MetricPointOut,
+    OpenLoopOut,
     ReadyOut,
     RunDetailOut,
     RunSummaryOut,
@@ -69,6 +76,7 @@ from roboarena.tasks import get_task, list_tasks
 log = get_logger(__name__)
 
 _TRACE_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_NAME_QUERY = r"^[A-Za-z0-9][A-Za-z0-9._:-]*$"
 GatewayFactory = Callable[[Config, Workspace], Gateway]
 ReadPrincipal = Annotated[Principal, Depends(require_read)]
 WritePrincipal = Annotated[Principal, Depends(require_write)]
@@ -83,6 +91,8 @@ class AppState:
     jobs_limiter: SlidingWindowLimiter
     teleop_tracker: SessionTracker
     gateway_factory: GatewayFactory
+    chat_lock: threading.Lock = field(default_factory=threading.Lock)
+    active_chats: set[str] = field(default_factory=set)
 
 
 def _default_gateway(cfg: Config, ws: Workspace) -> Gateway:
@@ -262,7 +272,7 @@ def create_app(
     @app.get("/api/artifacts", response_model=list[ArtifactOut], tags=["platform"])
     def api_artifacts(
         _principal: ReadPrincipal,
-        task: Annotated[str | None, Query()] = None,
+        task: Annotated[str | None, Query(pattern=_NAME_QUERY)] = None,
         kind: Annotated[str | None, Query(pattern="^(policy|worldmodel)$")] = None,
     ) -> list[ArtifactOut]:
         with Workspace(state.workspace_root) as ws:
@@ -285,7 +295,7 @@ def create_app(
     @app.get("/api/suites", response_model=list[SuiteOut], tags=["platform"])
     def api_suites(
         _principal: ReadPrincipal,
-        task: Annotated[str | None, Query()] = None,
+        task: Annotated[str | None, Query(pattern=_NAME_QUERY)] = None,
     ) -> list[SuiteOut]:
         with Workspace(state.workspace_root) as ws:
             rows = list_suites(ws, task=task)
@@ -294,15 +304,15 @@ def create_app(
     @app.get("/api/leaderboard", response_model=LeaderboardOut, tags=["platform"])
     def api_leaderboard(
         _principal: ReadPrincipal,
-        suite: Annotated[str | None, Query()] = None,
-        sim: Annotated[str, Query()] = eval_service.REAL,
-        task: Annotated[str | None, Query()] = None,
+        suite: Annotated[str | None, Query(pattern=_NAME_QUERY)] = None,
+        sim: Annotated[str, Query(pattern=_NAME_QUERY)] = eval_service.REAL,
+        task: Annotated[str | None, Query(pattern=_NAME_QUERY)] = None,
     ) -> LeaderboardOut:
         overrides: list[str] = []
         if task:
-            overrides.append(f'task.name="{task}"')
+            overrides.append(f"task.name={json.dumps(task)}")
         if suite:
-            overrides.append(f'eval.suite="{suite}"')
+            overrides.append(f"eval.suite={json.dumps(suite)}")
         eff = with_overrides(state.cfg, overrides) if overrides else state.cfg
         with Workspace(state.workspace_root) as ws:
             board = eval_service.leaderboard(ws, eff, sim=sim)
@@ -325,30 +335,36 @@ def create_app(
             ],
         )
 
-    @app.get("/api/agreement", tags=["platform"])
+    @app.get("/api/agreement", response_model=AgreementOut, tags=["platform"])
     def api_agreement(
         _principal: ReadPrincipal,
-        worldmodel: Annotated[str, Query()],
-        suite: Annotated[str | None, Query()] = None,
-    ) -> JSONResponse:
+        worldmodel: Annotated[str, Query(pattern=_NAME_QUERY)],
+        suite: Annotated[str | None, Query(pattern=_NAME_QUERY)] = None,
+        task: Annotated[str | None, Query(pattern=_NAME_QUERY)] = None,
+        max_steps: Annotated[int | None, Query(ge=1)] = None,
+    ) -> AgreementOut:
+        overrides: list[str] = []
+        if task:
+            overrides.append(f"task.name={json.dumps(task)}")
+        if suite:
+            overrides.append(f"eval.suite={json.dumps(suite)}")
+        eff = with_overrides(state.cfg, overrides) if overrides else state.cfg
         with Workspace(state.workspace_root) as ws:
-            get_artifact(ws, worldmodel, kind="worldmodel")
-        raise HTTPException(
-            status_code=status.HTTP_501_NOT_IMPLEMENTED,
-            detail="排序一致性分析接口在 M4 实现",
-        )
+            report = eval_agreement.compute_agreement(ws, eff, worldmodel, max_steps=max_steps)
+        return AgreementOut(**report.to_dict())
 
-    @app.get("/api/openloop", tags=["platform"])
+    @app.get("/api/openloop", response_model=OpenLoopOut, tags=["platform"])
     def api_openloop(
         _principal: ReadPrincipal,
-        worldmodel: Annotated[str, Query()],
-    ) -> JSONResponse:
+        worldmodel: Annotated[str, Query(pattern=_NAME_QUERY)],
+        task: Annotated[str | None, Query(pattern=_NAME_QUERY)] = None,
+        horizon: Annotated[int, Query(ge=1, le=300)] = 50,
+        n_episodes: Annotated[int, Query(ge=1, le=200)] = 32,
+    ) -> OpenLoopOut:
+        eff = with_overrides(state.cfg, [f"task.name={json.dumps(task)}"]) if task else state.cfg
         with Workspace(state.workspace_root) as ws:
-            get_artifact(ws, worldmodel, kind="worldmodel")
-        raise HTTPException(
-            status_code=status.HTTP_501_NOT_IMPLEMENTED,
-            detail="开环误差诊断接口在 M4 实现",
-        )
+            report = eval_openloop.run_openloop(ws, eff, worldmodel, horizon=horizon, n_episodes=n_episodes)
+        return OpenLoopOut(**report.to_dict())
 
     @app.get("/api/runs", response_model=list[RunSummaryOut], tags=["platform"])
     def api_runs(
@@ -453,9 +469,9 @@ def create_app(
             if art.task != task_name:
                 raise RoboArenaError(f"策略 {body.policy} 属于任务 {art.task}，不是 {task_name}")
             if body.sim != eval_service.REAL:
-                raise RoboArenaError(
-                    f"暂时只支持真实仿真器（sim = {eval_service.REAL}）；神经仿真器在 M3 加入"
-                )
+                wm = get_artifact(ws, body.sim, kind="worldmodel")
+                if wm.task != task_name:
+                    raise RoboArenaError(f"世界模型 {body.sim} 属于任务 {wm.task}，不是 {task_name}")
             job = create_job(
                 ws,
                 body.kind,
@@ -501,39 +517,53 @@ def create_app(
         def _run_chat() -> ChatTurnOut:
             allow_confirm = body.confirm and principal.role == "write"
             confirm_fn = (lambda _tool, _args: True) if allow_confirm else None
-            with Workspace(state.workspace_root) as ws:
-                gateway = state.gateway_factory(state.cfg, ws)
-                with open_chat(ws, state.cfg, gateway, resume=body.session_id, model=body.model) as chat:
-                    turn = chat.say(body.message, role=principal.role, confirm=confirm_fn)
-                    return ChatTurnOut(
-                        session_id=chat.run.id,
-                        model=chat.model,
-                        role=principal.role,
-                        answer=turn.answer,
-                        stopped=turn.stopped,
-                        steps=turn.steps,
-                        retried=turn.retried,
-                        tokens_in=turn.tokens_in,
-                        tokens_out=turn.tokens_out,
-                        latency_ms=round(turn.latency_ms, 3),
-                        verdict=VerdictOut(
-                            ok=turn.verdict.ok,
-                            mentions=len(turn.verdict.mentions),
-                            unsupported=[m.text for m in turn.verdict.unsupported],
-                        ),
-                        events=[
-                            ToolEventOut(
-                                call_id=e.call_id,
-                                name=e.name,
-                                args=e.args,
-                                access=e.access,
-                                status=e.status,
-                                approved=e.approved,
-                                observation=e.observation,
+            sid = body.session_id
+            if sid is not None:
+                with state.chat_lock:
+                    if sid in state.active_chats:
+                        raise ConflictError(f"对话 {sid} 正在处理上一轮请求，请稍后再试")
+                    state.active_chats.add(sid)
+            try:
+                with Workspace(state.workspace_root) as ws:
+                    gateway = state.gateway_factory(state.cfg, ws)
+                    try:
+                        with open_chat(ws, state.cfg, gateway, resume=sid, model=body.model) as chat:
+                            turn = chat.say(body.message, role=principal.role, confirm=confirm_fn)
+                            return ChatTurnOut(
+                                session_id=chat.run.id,
+                                model=chat.model,
+                                role=principal.role,
+                                answer=turn.answer,
+                                stopped=turn.stopped,
+                                steps=turn.steps,
+                                retried=turn.retried,
+                                tokens_in=turn.tokens_in,
+                                tokens_out=turn.tokens_out,
+                                latency_ms=round(turn.latency_ms, 3),
+                                verdict=VerdictOut(
+                                    ok=turn.verdict.ok,
+                                    mentions=len(turn.verdict.mentions),
+                                    unsupported=[m.text for m in turn.verdict.unsupported],
+                                ),
+                                events=[
+                                    ToolEventOut(
+                                        call_id=e.call_id,
+                                        name=e.name,
+                                        args=e.args,
+                                        access=e.access,
+                                        status=e.status,
+                                        approved=e.approved,
+                                        observation=e.observation,
+                                    )
+                                    for e in turn.events
+                                ],
                             )
-                            for e in turn.events
-                        ],
-                    )
+                    finally:
+                        gateway.close()
+            finally:
+                if sid is not None:
+                    with state.chat_lock:
+                        state.active_chats.discard(sid)
 
         return await asyncio.to_thread(_run_chat)
 
@@ -573,7 +603,37 @@ def create_app(
     async def ws_teleop(websocket: WebSocket) -> None:
         await handle_teleop(websocket)
 
+    # ---- 托管前端构建产物（web/dist/，单进程单端口，架构 9.4 节） ----
+    dist_dir = _resolve_web_dist()
+    if dist_dir is not None:
+        assets_dir = dist_dir / "assets"
+        if assets_dir.is_dir():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="web-assets")
+        index_html = dist_dir / "index.html"
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        def serve_spa(full_path: str) -> Response:
+            if full_path.startswith(("api/", "ws/", "metrics")) or full_path in ("api", "ws", "metrics"):
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="接口不存在")
+            candidate = (dist_dir / full_path).resolve()
+            if full_path and candidate.is_file() and dist_dir in candidate.parents:
+                return FileResponse(candidate)
+            return FileResponse(index_html)
+
     return app
+
+
+def _resolve_web_dist() -> Path | None:
+    if env := os.environ.get("ROBOARENA_WEB_DIR"):
+        p = Path(env).resolve()
+        return p if (p / "index.html").is_file() else None
+    for candidate in (
+        Path.cwd() / "web" / "dist",
+        Path(__file__).resolve().parents[3] / "web" / "dist",
+    ):
+        if (candidate / "index.html").is_file():
+            return candidate.resolve()
+    return None
 
 
 def run_server(cfg: Config) -> None:

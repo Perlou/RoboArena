@@ -93,6 +93,37 @@ class ZooConfig:
 
 
 @dataclass
+class WorldModelConfig:
+    """神经仿真器（世界模型）的结构与训练参数（M3）。"""
+
+    backend: str = "latent"  # 后端名称（当前支持 latent）
+    dataset: str = ""  # 训练用的数据集名称；空表示用 data.name
+    context_frames: int = 4  # 预测下一帧时回看的历史帧数 K
+    rollout_steps: int = 4  # 训练时多步自回归展开的步数 H
+    latent_channels: int = 32  # 自编码器隐特征图通道数
+    ae_width: int = 32  # 自编码器卷积基础通道数
+    d_model: int = 192  # 隐空间因果 Transformer 宽度
+    n_heads: int = 4  # 注意力头数
+    n_layers: int = 4  # Transformer 层数
+    readout_hidden: int = 128  # 任务判定头隐藏层宽度
+    steps: int = 12000  # 训练步数
+    batch: int = 32  # 批大小
+    lr: float = 3e-4  # 最大学习率
+    weight_decay: float = 1e-4  # 权重衰减
+    warmup: int = 500  # 学习率线性升温步数，之后余弦衰减到 0
+    grad_clip: float = 1.0  # 梯度裁剪范数上限
+    recon_weight: float = 1.0  # 自编码器像素重建损失权重
+    latent_weight: float = 1.0  # 隐空间多步预测损失权重
+    pixel_weight: float = 1.0  # 预测隐状态解码回像素的损失权重
+    readout_weight: float = 1.0  # 任务进度与标签判定头损失权重
+    high_progress_prob: float = 0.15  # 每批中从高进度片段采样的比例，缓解成功帧稀少
+    log_every: int = 100  # 每隔多少步记录一次训练指标
+    eval_every: int = 1000  # 每隔多少步评估验证集并保存续训检查点
+    val_batches: int = 20  # 每次验证评估的批次数
+    snapshots: list[int] = field(default_factory=list)  # 在这些步数另存并登记快照（供消融实验用）
+
+
+@dataclass
 class EvalConfig:
     suite: str = "main"  # 评测集的名称
     n_inits: int = 50  # 评测集里初始状态的个数（只在生成评测集时用）
@@ -214,6 +245,7 @@ class Config:
     policy: PolicyConfig = field(default_factory=PolicyConfig)
     diffusion: PolicyConfig = field(default_factory=lambda: PolicyConfig(ema=0.999))
     zoo: ZooConfig = field(default_factory=ZooConfig)
+    worldmodel: WorldModelConfig = field(default_factory=WorldModelConfig)
     eval: EvalConfig = field(default_factory=EvalConfig)
     llm: LLMConfig = field(default_factory=LLMConfig)
     agent: AgentConfig = field(default_factory=AgentConfig)
@@ -232,6 +264,7 @@ class Config:
 
 LLM_BACKENDS = ("openai", "ollama")
 SERVE_AUTH_MODES = ("off", "on")
+WM_BACKENDS = ("latent",)
 _NAME = re.compile(r"[A-Za-z0-9_-]+")
 
 
@@ -322,6 +355,36 @@ def _validate(cfg: Config) -> None:
         raise ConfigError(f"配置项 serve.jobs_rate_window_s 应大于 0：{serve.jobs_rate_window_s}")
     if serve.max_teleop_sessions <= 0:
         raise ConfigError(f"配置项 serve.max_teleop_sessions 应大于 0：{serve.max_teleop_sessions}")
+    wm = cfg.worldmodel
+    if wm.backend not in WM_BACKENDS:
+        raise ConfigError(
+            f"配置项 worldmodel.backend 应为 {'、'.join(WM_BACKENDS)} 之一，实际是 {wm.backend!r}"
+        )
+    for key in (
+        "context_frames",
+        "rollout_steps",
+        "latent_channels",
+        "ae_width",
+        "d_model",
+        "n_heads",
+        "n_layers",
+        "readout_hidden",
+        "steps",
+        "batch",
+        "log_every",
+        "eval_every",
+        "val_batches",
+    ):
+        if getattr(wm, key) <= 0:
+            raise ConfigError(f"配置项 worldmodel.{key} 应大于 0：{getattr(wm, key)}")
+    if wm.d_model % wm.n_heads != 0:
+        raise ConfigError(f"配置项 worldmodel.d_model（{wm.d_model}）必须能被 n_heads（{wm.n_heads}）整除")
+    if wm.lr <= 0 or wm.grad_clip <= 0:
+        raise ConfigError("配置项 worldmodel.lr 与 grad_clip 应大于 0")
+    if wm.warmup < 0 or wm.weight_decay < 0:
+        raise ConfigError("配置项 worldmodel.warmup 与 weight_decay 不能是负数")
+    if not 0.0 <= wm.high_progress_prob <= 1.0:
+        raise ConfigError(f"配置项 worldmodel.high_progress_prob 应在 [0, 1] 内：{wm.high_progress_prob}")
 
 
 def split_override(item: str) -> tuple[str, Any]:

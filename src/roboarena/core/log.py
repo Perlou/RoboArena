@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import sys
+import threading
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
@@ -59,9 +60,11 @@ def setup_logging(level: str = "INFO", stream: IO[str] | None = None) -> None:
 
 
 def add_log_file(path: Path) -> logging.Handler:
-    """把日志同时写进一个文件（运行目录里的 log.txt）。用完后交给 remove_log_file。"""
+    """把当前线程的日志同时写进一个文件（运行目录里的 log.txt）。用完后交给 remove_log_file。"""
+    owner = threading.get_ident()
     handler = logging.FileHandler(path, encoding="utf-8")
     handler.setFormatter(JsonFormatter())
+    handler.addFilter(lambda record: record.thread == owner)
     logging.getLogger(ROOT).addHandler(handler)
     return handler
 

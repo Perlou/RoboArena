@@ -121,6 +121,9 @@ class OpenAIChatModel:
         self._url = cfg.base_url.rstrip("/") + "/chat/completions"
         self._client = make_client(cfg.base_url, timeout_s, transport)
 
+    def close(self) -> None:
+        self._client.close()
+
     def _headers(self) -> dict[str, str]:
         env = self._cfg.api_key_env
         if not env:

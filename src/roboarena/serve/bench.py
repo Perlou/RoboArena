@@ -1,4 +1,4 @@
-"""延迟基准（FR-S4）：测量仿真步进、画面编码与可选策略推理的耗时分布。"""
+"""延迟基准（FR-S4、NFR-2）：测量仿真步进（含神经仿真器编码/预测/解码/判定各环节）、画面编码与可选策略推理的耗时分布。"""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import time
 from dataclasses import dataclass
 
 import numpy as np
+import torch
 
 from roboarena.config import Config
 from roboarena.core.errors import RoboArenaError
@@ -13,6 +14,7 @@ from roboarena.core.seeding import derive_seed, make_rng
 from roboarena.eval.stats import percentile
 from roboarena.policies import build_policy
 from roboarena.serve.teleop import encode_png
+from roboarena.sim import REAL, NeuralSim, build_simulator
 from roboarena.store.registry import checkpoint_path, get_artifact
 from roboarena.store.workspace import Workspace
 from roboarena.tasks import get_task
@@ -49,11 +51,18 @@ def _summarize(stage: str, samples_ms: list[float]) -> StageStats:
     )
 
 
+def _sync_device(device: torch.device) -> None:
+    if device.type == "mps":
+        torch.mps.synchronize()
+    elif device.type == "cuda":
+        torch.cuda.synchronize()
+
+
 def benchmark_latency(
     ws: Workspace,
     cfg: Config,
     *,
-    sim: str = "real",
+    sim: str = REAL,
     policy_name: str | None = None,
     steps: int = 100,
     warmup: int = 10,
@@ -63,8 +72,6 @@ def benchmark_latency(
         raise RoboArenaError(f"steps 应大于 0：{steps}")
     if warmup < 0:
         raise RoboArenaError(f"warmup 不能是负数：{warmup}")
-    if sim != "real":
-        raise RoboArenaError("暂时只支持真实仿真器（sim = real）；神经仿真器的各环节基准在 M3 加入")
 
     task = get_task(cfg.task.name)
     spec = task.spec
@@ -80,15 +87,33 @@ def benchmark_latency(
             artifact.backend, spec, artifact.params, checkpoint_path(ws, artifact), artifact.name
         )
 
-    simulator = task.make_real_sim()
+    simulator = build_simulator(ws, task, sim, record_timings=True)
+    is_neural = isinstance(simulator, NeuralSim)
     try:
         first = simulator.reset(inits)
         frame = first.frames[0]
         obs_frames = policy.obs_frames if policy is not None else 1
         history = np.repeat(first.frames[:, None], obs_frames, axis=1)
 
+        # 神经仿真器单独测一次单帧编码耗时（reset 时调用，不计入持续步进的 total）
+        encode_latent_ms: list[float] = []
+        if is_neural:
+            frame_t = torch.from_numpy(first.frames).to(simulator.device).unsqueeze(1)
+            with torch.inference_mode():
+                for step in range(warmup + steps):
+                    _sync_device(simulator.device)
+                    t0 = time.perf_counter()
+                    simulator.model.encode(frame_t)
+                    _sync_device(simulator.device)
+                    dt_e = (time.perf_counter() - t0) * 1000.0
+                    if step >= warmup:
+                        encode_latent_ms.append(dt_e)
+
         policy_ms: list[float] = []
         sim_ms: list[float] = []
+        predict_ms: list[float] = []
+        decode_ms: list[float] = []
+        readout_ms: list[float] = []
         encode_ms: list[float] = []
         total_ms: list[float] = []
 
@@ -122,6 +147,10 @@ def benchmark_latency(
                 if policy is not None:
                     policy_ms.append(dt_pol)
                 sim_ms.append(dt_sim)
+                if is_neural:
+                    predict_ms.append(simulator.last_timings_ms.get("predict", 0.0))
+                    decode_ms.append(simulator.last_timings_ms.get("decode", 0.0))
+                    readout_ms.append(simulator.last_timings_ms.get("read_task", 0.0))
                 encode_ms.append(dt_enc)
                 total_ms.append(dt_total)
     finally:
@@ -130,6 +159,11 @@ def benchmark_latency(
     stages: list[StageStats] = []
     if policy is not None:
         stages.append(_summarize("policy_act", policy_ms))
+    if is_neural:
+        stages.append(_summarize("encode", encode_latent_ms))
+        stages.append(_summarize("predict", predict_ms))
+        stages.append(_summarize("decode", decode_ms))
+        stages.append(_summarize("read_task", readout_ms))
     stages.append(_summarize("sim_step", sim_ms))
     stages.append(_summarize("encode_png", encode_ms))
     total = _summarize("total", total_ms)

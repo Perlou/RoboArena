@@ -12,6 +12,7 @@ from roboarena.core.seeding import derive_seed, make_rng
 from roboarena.eval.runner import evaluate_in_batches
 from roboarena.eval.stats import wilson_interval
 from roboarena.policies import build_policy
+from roboarena.sim import REAL, build_simulator
 from roboarena.store import evals as eval_store
 from roboarena.store.registry import checkpoint_path, get_artifact
 from roboarena.store.runs import start_run
@@ -20,8 +21,6 @@ from roboarena.store.workspace import Workspace
 from roboarena.tasks import get_task
 
 log = get_logger(__name__)
-
-REAL = "real"
 
 
 @dataclass(frozen=True)
@@ -70,7 +69,9 @@ def run_eval(
     if artifact.task != spec.name:
         raise RoboArenaError(f"策略 {policy_name} 属于任务 {artifact.task}，当前任务是 {spec.name}")
     if sim != REAL:
-        raise RoboArenaError(f"暂时只支持真实仿真器（sim = {REAL}）；神经仿真器在 M3 加入")
+        wm = get_artifact(ws, sim, kind="worldmodel")
+        if wm.task != spec.name:
+            raise RoboArenaError(f"世界模型 {sim} 属于任务 {wm.task}，当前任务是 {spec.name}")
     suite = load_suite(ws, spec.name, cfg.eval.suite)
     max_steps = cfg.eval.max_steps or spec.max_steps
     policy = build_policy(
@@ -96,7 +97,7 @@ def run_eval(
         eval_id = eval_store.create_eval(ws, key, run.id)
         results = evaluate_in_batches(
             policy,
-            task.make_real_sim,
+            lambda: build_simulator(ws, task, sim),
             inits,
             max_steps=max_steps,
             n_exec=n_exec,
@@ -115,11 +116,17 @@ def run_eval(
     return EvalOutcome(eval_id, policy_name, sim, len(results), successes, False)
 
 
-def leaderboard(ws: Workspace, cfg: Config, sim: str = REAL) -> list[LeaderboardRow]:
-    """由逐回合记录现算。同一策略有多次评测（不同种子等）时合并统计。按成功率从高到低排。"""
-    suite = load_suite(ws, get_task(cfg.task.name).spec.name, cfg.eval.suite)
+def leaderboard(
+    ws: Workspace, cfg: Config, sim: str = REAL, *, max_steps: int | None = None
+) -> list[LeaderboardRow]:
+    """由逐回合记录现算。默认只汇总当前配置（或任务默认）步数上限的评测，避免混入截断步数实验。按成功率从高到低排。"""
+    spec = get_task(cfg.task.name).spec
+    suite = load_suite(ws, spec.name, cfg.eval.suite)
+    target_steps = max_steps if max_steps is not None else (cfg.eval.max_steps or spec.max_steps)
     merged: dict[str, list[tuple[int, float]]] = {}
     for ev in eval_store.done_evals(ws, suite.id, sim):
+        if int(ev["max_steps"]) != target_steps:
+            continue
         rows = eval_store.episodes_of(ws, ev["id"])
         merged.setdefault(ev["policy"], []).extend((r["success"], r["max_progress"]) for r in rows)
     board = []

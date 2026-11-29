@@ -50,3 +50,20 @@ diffusion = true
 n_inits = 16
 batch = 16
 n_exec = 2
+
+[worldmodel]
+context_frames = 2
+rollout_steps = 2
+latent_channels = 16
+ae_width = 24
+d_model = 32
+n_heads = 2
+n_layers = 2
+readout_hidden = 64
+steps = 40
+batch = 8
+lr = 2e-3
+warmup = 5
+log_every = 10
+eval_every = 20
+val_batches = 2

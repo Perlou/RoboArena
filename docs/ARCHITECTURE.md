@@ -355,7 +355,7 @@ workspace/
 | `runs` | `id`、`kind`（`data` / `train_policy` / `train_wm` / `eval` / `chat` / `aieval` / `tune`）、`status`、`config_json`、`git_rev`、`git_dirty`、`dataset_fp`、`seed`、`started_at`、`finished_at` | 每次命令行或任务执行一行 |
 | `artifacts` | `id`、`task`、`name`（唯一）、`kind`（`policy` / `worldmodel`）、`backend`、`sha256`、`path`、`run_id`、`params_json`、`created_at` | 注册表 |
 | `suites` | `id`、`task`、`name`、`fingerprint`、`n_inits`、`path` | 评测集 |
-| `evals` | `id`、`policy_id`、`sim`（`real` 或世界模型的 `artifact id`）、`suite_id`、`max_steps`、`n_exec`、`seed`、`run_id`、`status` | 一次评测；`policy_id` 到 `seed` 六个字段联合唯一 |
+| `evals` | `id`、`policy_id`、`sim`（`real` 或世界模型的唯一名称）、`suite_id`、`max_steps`、`n_exec`、`seed`、`run_id`、`status` | 一次评测；`policy_id` 到 `seed` 六个字段联合唯一 |
 | `episodes` | `eval_id`、`init_index`、`success`、`max_progress`、`steps` | 逐回合结果，统计量全部由它现算 |
 | `jobs` | `id`、`kind`、`payload_json`、`status`、`progress`、`error`、`trace_id`、`token_id`、`created_at`、`updated_at` | 服务提交的任务 |
 | `tokens` | `id`、`name`、`hash`、`role`（`read` / `write`）、`created_at`、`revoked_at` | API 令牌，只存哈希 |
@@ -416,7 +416,7 @@ n_exec = …
 ```
 
 用标准库 `tomllib` 读取。未知的键直接报错，避免拼错的配置项被悄悄忽略。
-已实现的配置段：`workspace`、`task`、`data`、`rollouts`、`policy`、`diffusion`、`zoo`、`eval`、`llm`、`agent`、`tune`、`serve`；`worldmodel` 在 M3 加入，
+已实现的配置段：全部配置段均已实现（`workspace`、`task`、`data`、`rollouts`、`policy`、`diffusion`、`zoo`、`worldmodel`、`eval`、`llm`、`agent`、`tune`、`serve`），
 应用层的 `llm`、`agent`、`tune` 见第 16 节。
 环境变量 `ROBOARENA_QUICK=1` 等价于选用 `quick.toml`。
 
@@ -451,7 +451,7 @@ roboarena tune corpus|train|export    生成微调语料；LoRA 微调；合并�
 roboarena pipeline              按配置依次执行机器人一侧的全部离线步骤（不含应用层）
 ```
 
-已实现到 `eval leaderboard` 为止，加上应用层的 `llm list|ping`、`agent tools`、`chat`、`aieval run|report`（`toolcall` 与 `task` 两套）、`tune corpus|train|export` 以及服务层的 `serve`、`token create|list|revoke`、`bench`；`train worldmodel` 与 `eval run --sim <世界模型>` 属于 M3；`report`、`pipeline`、`eval agreement|openloop` 属于 M4。
+以上全部命令均已实现（M0–M6 与 A1–A3）。
 `aieval run` 的参数：`--suite toolcall|task`、`--model 名称…`（省略时用 `llm.default`）、`--seeds`（默认 0 1 2）、`--bucket`（仅 `toolcall`）、`--fewshot-corpus` / `--fewshot-k`（仅 `toolcall`，C3 少样本）、`--limit`（试跑用，用例集的指纹会不同）、`--force`。
 每个子命令都接受 `--config` 和若干 `--set 键=值` 覆盖。`pipeline` 是幂等的：已完成且输入指纹未变的步骤会跳过。
 
@@ -470,8 +470,8 @@ roboarena pipeline              按配置依次执行机器人一侧的全部离
 | `GET /api/artifacts?task=&kind=` | 策略与世界模型列表 |
 | `GET /api/suites?task=` | 评测集列表 |
 | `GET /api/leaderboard?suite=&sim=` | 各策略的成功率与 Wilson 区间 |
-| `GET /api/agreement?suite=&worldmodel=` | 秩相关及区间、MMRV、偏差、散点数据（M4 补齐，当前未找到世界模型返 404，已登记返 501） |
-| `GET /api/openloop?worldmodel=` | 开环误差曲线、基线曲线、可信视野（M4 补齐，同上） |
+| `GET /api/agreement?suite=&worldmodel=` | 秩相关及双单位置信区间、MMRV、偏差、MAE 与散点数据 |
+| `GET /api/openloop?worldmodel=` | 开环误差曲线、基线曲线与可信视野（按指纹缓存） |
 | `GET /api/runs`、`GET /api/runs/{id}` | 运行记录与指标曲线 |
 | `GET /api/evals/{id}/episodes` | 某次评测的逐回合结果 |
 | `POST /api/jobs` | 提交评测任务（需可写权限，受滑动窗口限流） |
@@ -682,7 +682,27 @@ PushT 的全流程冒烟在本机手动跑。
 
 ## 15. 扩展点
 
-- **新策略**：实现 `Policy`，注册到 `policies` 的工厂表，训练后登记为 `artifact`。
+- **新策略**（FR-P5）：实现 `Policy` 协议并注册到 `policies` 的工厂表即可接入评测、排行榜与服务，最小示例：
+
+```python
+import numpy as np
+from roboarena.policies import register_policy_backend
+from roboarena.tasks.api import TaskSpec
+
+class MyPolicy:
+    def __init__(self, spec: TaskSpec, name: str, chunk: int = 4) -> None:
+        self.name, self.obs_frames, self.chunk = name, 1, chunk
+        self._mid = ((spec.action_low + spec.action_high) * 0.5).astype(np.float32)
+
+    def act(self, frames: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+        return np.broadcast_to(self._mid, (len(frames), self.chunk, len(self._mid))).copy()
+
+register_policy_backend("my_policy", lambda spec, params, ckpt, name: MyPolicy(spec, name, **params))
+# 命令行登记并评测：
+# roboarena policy add --name demo --backend my_policy --params '{"chunk": 4}'
+# roboarena eval run --policy demo
+```
+
 - **新世界模型后端**：实现 `WorldModel`，注册到 `worldmodel` 的工厂表。评测、服务、前端不需要改。
 - **新的语言模型**：服务提供 OpenAI 兼容接口的，只加一段 `[llm.models.<名称>]` 配置；否则在 `llm/` 里实现 `ChatModel`。
 - **新工具**：在 `agent/tools.py` 里声明参数的 dataclass、权限档和执行函数；AI 评测里补一族用例。

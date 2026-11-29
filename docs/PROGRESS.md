@@ -1,6 +1,6 @@
 # 开发进度
 
-> 最后更新：2026-11-29 ｜ 当前里程碑：**M5a 服务已完成**（下一步 M3 神经仿真器）
+> 最后更新：2026-11-29 ｜ 当前里程碑：**全部 13 个里程碑已完成（M0–M6、D0–D1、A1–A3）**
 >
 > 状态：✅ 完成并验证 ｜ 🚧 进行中 ｜ ⏳ 未开始。需求编号见 [REQUIREMENTS.md](./REQUIREMENTS.md)；表里按执行顺序排。
 
@@ -17,10 +17,10 @@
 | A2 | Agent | ✅ | 任务完成率、幻觉率、越权次数有实测数字并完成人工抽查 |
 | A3 | 领域小模型 | ✅ | 语料、LoRA 微调与导出走通；五种配置、量化前后、接回 Agent 均有实测数字与人工抽查 |
 | M5a | 服务、鉴权、可观测性、对话接口 | ✅ | HTTP/WebSocket、鉴权、限流、后台任务、可观测性、对话与基准接口全部测试通过并实跑验证 |
-| M3 | 神经仿真器 | ⏳ | 一步预测优于复制上一帧；判定头误差有报告 |
-| M4 | 评测与一致性分析 | ⏳ | 得到秩相关及其区间 |
-| M5b | React 前端（P2） | ⏳ | 浏览器里能看排行榜、能推一回合 |
-| M6 | 消融、报告、容器、持续集成 | ⏳ | 报告写完；持续集成全绿 |
+| M3 | 神经仿真器 | ✅ | 一步预测 MSE `0.000596` 优于复制上一帧基线 `0.000814`（−26.8%）；判定头全验证集误差与 MPS 延迟（10.5 ms / 95.6 Hz）已实测 |
+| M4 | 评测与一致性分析 | ✅ | 17 策略真实秩相关、双单位 Bootstrap、MMRV、50 步开环可信视野（16 步）与 20/50/100/300 步截断曲线均已出数 |
+| M5b | React 前端（P2） | ✅ | React + Vite + TS（OpenAPI 生成类型、3 种纯 SVG 图表、并排遥操作、令牌鉴权），eslint/tsc/Vitest/build 全绿并由 FastAPI 托管 |
+| M6 | 消融、报告、容器、持续集成 | ✅ | 三组预注册消融已实跑、最终报告与 SVG 图表完成、Dockerfile 与四作业 CI 配置完成、前后端全量检查通过 |
 
 硬约束：M4 的秩相关数字出来之前，不建前端工程。2026-11-26 把应用层（D1、A1–A3）提到了 M3 之前，原因见需求文档第 9 节。
 
@@ -176,7 +176,7 @@ M1 的已知缺口：
 
 M2 的已知缺口：
 
-- FR-P5 的文档示例还没写（测试里的假策略 `ToySeekPolicy` 已走通全流程）。
+- FR-P5 外部策略最小示例已补至 `docs/ARCHITECTURE.md` 第 15 节（测试里的假策略 `ToySeekPolicy` 已走通全流程）。
 - 评测在 MPS 上跑，MPS 不保证逐位确定。核对过一次：策略回合在 MPS 上重新采集，272 个回合的内容摘要与第一次逐个相同。
   同一次评测重跑的结果是否逐回合相同没有单独核对（走的是同一段评测循环）。
 - `configs/cloud.toml` 仍未建立。
@@ -384,18 +384,115 @@ M2 的已知缺口：
    - `/ws/teleop` 与 `roboarena bench` 当前支持 `real` 仿真器；神经仿真器推理各环节（编码/预测/解码）与并排对照在 M3 补齐。
    - 容器镜像（FR-S5）与 CI（FR-C）在 M6 补齐。
 
-## 下一步
+## M3 明细（✅ 2026-11-29）
 
-M5a 服务已收口，接下来按原定顺序推进：
+| 项 | 位置 | 对应需求 |
+| --- | --- | --- |
+| 任务规格补充 `success_threshold` 与 `angle_fields`（任务无关声明周期性角度维度）；按「来源 × 是否出现过成功」分层切分重建 `pusht/full`；预分配 `FrameStore` 序列窗口采样（不跨回合、首帧/首动作前缀补齐、高进度过采样） | `tasks/api.py`、`tasks/toy.py`、`tasks/pusht/__init__.py`、`data/dataset.py`、`data/frames.py` | FR-T1、FR-D4、架构 5.3、NFR-4 |
+| 配置段 `[worldmodel]` 与校验；注册表保护保留名 `real` 并在删除世界模型时清理其评测记录 | `config.py`、`configs/quick.toml`、`configs/local.toml`、`store/registry.py` | FR-M1、FR-M4 |
+| `WorldModel` 接口、后端注册表、latent 后端（`Conv4×4/ConvTranspose4×4` 自编码器 + 分解式时空因果 AdaLN-Zero Transformer 动力学 + CoordConv/SpatialSoftmax 任务判定头，`sin/cos → atan2` 处理累计朝向角） | `worldmodel/api.py`、`worldmodel/latent.py`、`worldmodel/__init__.py` | FR-W1、FR-W2、FR-W5 |
+| 世界模型训练循环（多步自回归展开损失、冻结解码器参数的动力学像素监督、截断编码梯度的判定头监督、一步预测 vs 复制上一帧基线验证报告、全验证集判定头误差报告、快照与 CPU 逐位断点续训） | `worldmodel/train.py` | FR-W1、FR-W2、FR-M3 |
+| 与任务无关的 `NeuralSim` 与统一构造入口 `build_simulator`；接入 `eval/service.py`、`POST /api/jobs`、`/ws/teleop`（含 `compare_real=true` 通道 0/1 并排对照）、`serve/bench.py`（分环节计时）与 `cli.py`（`train worldmodel`） | `sim/neural.py`、`sim/__init__.py`、`eval/service.py`、`serve/app.py`、`serve/teleop.py`、`serve/bench.py`、`cli.py` | FR-W3、FR-W4、FR-S2、FR-S3、FR-S4 |
+| 单元测试与共享仿真器契约测试（RealSim 与 NeuralSim 共享形状/确定性/批量与逐个等价测试；toy 过拟合优于复制基线；角度折回；CPU 逐位续训；并排遥操作与神经基准测试） | `tests/test_worldmodel.py`、`tests/test_sim.py`、`tests/test_serve.py`、`tests/test_data.py`、`tests/test_config.py` | NFR-5 |
 
-1. **M3**：神经仿真器（先按 M2 留下的三个数据问题改进按成功分层切分与块朝向表示，再训练隐空间世界模型与判定头，并接入 `NeuralSim`、`bench` 与 `/ws/teleop`）
-2. **M4**：评测与一致性分析（秩相关、Bootstrap 区间、MMRV、开环误差曲线、可信视野、`/api/agreement`、`/api/openloop`、`report`、`pipeline`）
-3. **M5b / M6**：前端（P2，需在 M4 出数之后）与消融、报告、容器镜像、CI
+### 实测与验证（本机 M1 Max MPS）
 
-本机环境（2026-11-29 核对）：Ollama 0.17.5；已装模型 `qwen2.5:7b`（4.7 GB）、`qwen3.5:0.8b`（1.04 GB）、`qwen2.5-1.5b-base:{f16,q4-k-m}`、`roboarena-1.5b:{f16,q4-k-m}`、`roboarena-1.5b-r2:{f16,q4-k-m}`；HF 缓存已含完整 `Qwen/Qwen2.5-1.5B-Instruct`（3.09 GB）；项目环境已装 `fastapi==0.165.0`、`uvicorn==0.55.0`、`prometheus-client==0.26.0` 与可选组 `tune`（`transformers==5.24.1`、`peft==0.22.0`）。
+1. **数据集重建**（`pusht/full`，运行 `20261129-123047-data-0df37bae`）：978 回合 / 171,312 帧，指纹 `f8ad74ac7ca9`（与 M2 字节一致），分层切分后为训练 782 回合（28 成功）/ 验证 100 回合（3 成功）/ 测试 96 回合（3 成功）。
+2. **PushT 神经仿真器训练**（`wm-latent`，运行 `20261129-123508-train_wm-a6d35aaf`，`configs/local.toml`，2,045,322 参数，8000 步，`K=4, H=4`，总耗时 **27 分 40 秒**，同时留存快照 `wm-latent-step1000`、`wm-latent-step3000`）：
+
+| 指标 | `wm-latent`（8000 步） | 基线 / 参考 |
+| --- | --- | --- |
+| 自编码重建 MSE / PSNR | `0.000387` / **34.13 dB** | — |
+| **一步预测 MSE / PSNR（FR-W1）** | **`0.000596` / 32.25 dB** | 复制上一帧基线 `0.000814` / 30.89 dB（**MSE 降低 26.8%**） |
+| 4 步自回归平均 MSE / PSNR | `0.000830` / 30.81 dB | — |
+| 真实画面验证集进度 MAE（16,653 帧，FR-W2） | **0.0165**（高进度 `≥0.8` 267 帧上 **0.0160**） | — |
+| 真实画面验证集成功判定一致率（阈值 0.95） | `99.87%`（TN=16631, FP=0, **TP=0, FN=22**, 召回率 `0.0%`） | 见下说明（回归向均值收缩） |
+| 块位姿 XY MAE / 朝向圆周 MAE | **3.96 px**（占 512 的 0.77%）/ **0.111 rad（6.4°）** | — |
+| 推杆位置 MAE | `19.18 px`（占 512 的 3.7%） | — |
+
+   - **诚实记录的发现**：判定头的连续进度 MAE 仅 `0.0165`，但按原始严格阈值 `> 0.95` 在 22 帧真实成功帧上召回率为 `0%`（TP=0, FN=22）。原因与 M2 预判一致：成功帧极稀少（占 0.13%）且真实进度大多仅略高于 `0.95`（中位数 `0.963`），回归头 ±0.016 的误差系统性向均值收缩，难以越过 `0.950`。该问题已预注册进 `docs/PLAN.md` 第 2.4 节，在 M4/M6 中同时用连续最大进度排序和验证集校准阈值做系统消融。
+
+3. **M1 Max MPS 单步延迟基准**（`roboarena bench --config configs/local.toml --sim wm-latent --steps 100 --warmup 20`，NFR-2）：
+
+| 组合 | `encode` p50 | `predict` p50 | `decode` p50 | `read_task` p50 | `sim_step` p50/p95 | `encode_png` p50 | **端到端 total p50/p95** | **实测吞吐** |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `wm-latent` | 0.839 ms | 4.846 ms | 1.757 ms | 1.432 ms | **10.073 / 10.924 ms** | 0.382 ms | **10.464 / 11.257 ms** | **95.6 Hz**（远超 10 Hz / <50 ms 目标） |
+| `wm-latent` + `bc` 策略 | 0.856 ms | 4.679 ms | 1.617 ms | 1.422 ms | **9.724 / 11.780 ms** | 0.292 ms | **12.357 / 14.605 ms** | **80.9 Hz**（满足 10 Hz） |
+
+4. **全量检查**：`uv run ruff check .`、`uv run ruff format --check .`、`uv run pyright` 0 错；`uv run pytest -q` **456 项全部通过**。
+
+## M4 明细（✅ 2026-11-29）
+
+| 项 | 位置 | 对应需求 |
+| --- | --- | --- |
+| 预注册第 2 节：双口径排序一致性、MMRV、策略级/初始状态级 Bootstrap、可信视野阈值、截断长度与 M6 三组消融预期 | `docs/PLAN.md` | FR-E3、FR-E4、FR-E8 |
+| 统计量：平均秩、`spearman_rho`、`mmrv`、`bias_and_mae`、`bootstrap_spearman`、`bootstrap_spearman_by_init`（全部对手算例子测试） | `eval/stats.py` | FR-E3 |
+| 排序一致性与截断曲线分析；默认按当前配置/任务 `max_steps` 过滤，不与截断实验混算 | `eval/agreement.py`、`eval/service.py` | FR-E3、FR-E5 |
+| 开环多步展开诊断、可信视野计算、按内容指纹缓存、验证集 F1 最优阈值校准 | `eval/openloop.py` | FR-E4、FR-E8 |
+| 纯 Python SVG 矢量图与 Markdown 报告生成（排行榜区间条形图、一致性误差线散点图、开环误差与基线折线图） | `eval/report.py` | FR-E7 |
+| 一键幂等离线流水线（数据 → 评测集 → 策略库 → 真实评测 → 世界模型 → 神经评测 → 报告） | `eval/pipeline.py` | G1、FR-M5 |
+| 服务接口 `/api/agreement`、`/api/openloop` 与 Pydantic/OpenAPI 模型；CLI `eval agreement\|openloop`、`report`、`pipeline` | `serve/app.py`、`serve/schemas.py`、`cli.py` | FR-S1 |
+
+### 实测结果（PushT 策略库全部 17 个策略，`pusht/main` 50 初始状态，`wm-latent`，M1 Max MPS）
+
+1. **主评测（300 步）与截断长度分析（FR-E3、FR-E5，RQ1 & RQ2）**：
+
+| 步数上限 `max_steps` | 平均最大进度 Spearman $\rho$ | 95% CI（按策略） | 95% CI（按初始状态） | 进度 MMRV | 进度 Bias / MAE | 成功率 MMRV |
+| --- | --- | --- | --- | --- | --- | --- |
+| **20 步**（贴近 16 步可信视野） | **+0.630** | **[+0.179, +0.882]** | [-0.054, +0.721] | **0.0045** | +0.034 / **0.034** | 0.000 |
+| **50 步** | +0.002 | [-0.529, +0.502] | [-0.522, +0.250] | 0.0563 | -0.027 / 0.060 | 0.016 |
+| **100 步** | +0.167 | [-0.431, +0.721] | [-0.311, +0.294] | 0.0789 | -0.133 / 0.178 | 0.048 |
+| **300 步（完整回合）** | +0.223 | [-0.392, +0.751] | [-0.181, +0.304] | 0.1748 | -0.285 / 0.360 | 0.355 |
+
+   - 300 步完整回合下，`wm-latent` 对 17 个策略均给出 `0/50` 成功（成功率 Spearman $\rho$ 因全为 0 无定义，Bias `-0.105`，MMRV `0.355`）；按最大进度排前三的反而是 `random`（0.613）、`bc-noise0.1`（0.532）、`bc-noise0.05`（0.283）——超长视野下抖动动作导致隐状态离分布并触发判定头虚高（reward hacking）。
+   - **关键发现（RQ2）**：在接近开环可信视野的 **20 步**处，按平均最大进度的排序一致性达到 **$\rho = +0.630$**（策略级 95% CI `[+0.179, +0.882]` 严格大于 0，`MMRV = 0.0045`，`MAE = 0.034`）；一旦超出 16 步可信视野，自回归漂移使 MMRV 单调攀升、排序一致性迅速崩塌。
+
+2. **50 步开环诊断与可信视野（`pusht/full` `val` 32 条完整带标签回合，FR-E4）**：
+   - **画面可信视野**（MSE ≤ 0.005，PSNR ≥ 23.0 dB）：**50 步**（第 1 步 `0.00171` / 27.66 dB → 第 50 步 `0.00461` / 23.37 dB，第 5–50 步全程优于静止第 0 帧基线 `0.00294 → 0.00548`）。
+   - **进度可信视野**（进度 MAE ≤ 0.10）：**16 步**（第 1 步 `0.0207`，第 5 步 `0.0467`，第 10 步 `0.0788`，第 20 步 `0.1156`，第 50 步 `0.1912`）。
+   - **综合可信视野**：**16 步（1.6 秒）**。
+
+3. **中段 16 步片段评估（PLAN.md 2.5 节止损应对）**：从 `pusht/full` `val` 抽 40 个中段状态展开 16 步，17 策略最大进度 Spearman $\rho = 0.321$（95% CI `[-0.217, 0.737]`，`MMRV = 0.0046`，`MAE = 0.0187`）；因 `gym-pusht` `reset_to_state` 朝向偏移使各策略 16 步内真实进度压缩在 `0.080–0.095`，且 `bc-noise0.1`（0.159）与 `random`（0.143）在 16 步内已显露出 OOD 读出虚高。
+4. **报告产物**：`workspace/reports/wm-latent/REPORT.md` 及 4 张 SVG 图表（`leaderboard.svg`、`agreement_success.svg`、`agreement_progress.svg`、`openloop.svg`）均由结果库现算生成。
+
+## M5b 明细（✅ 2026-11-29）
+
+| 项 | 位置 | 对应需求 |
+| --- | --- | --- |
+| 后端 OpenAPI 规范导出工具与 SPA 静态托管（`web/dist/` 单进程单端口） | `serve/openapi.py`、`serve/app.py` | FR-U7、架构 9.4 |
+| React 18 + Vite 6 + TypeScript（`strict: true`）工程与 OpenAPI 自动生成类型（无手写接口类型） | `web/package.json`、`web/openapi.json`、`web/src/api/schema.d.ts`、`web/src/api/client.ts` | FR-U7、FR-U8 |
+| 三种纯 SVG 图表组件（区间条形图、误差线散点图、开环折线图，无第三方图表库） | `web/src/components/{IntervalBarChart,AgreementScatterChart,OpenLoopLineChart}.tsx`、`chartMath.ts` | FR-U1、FR-U2 |
+| 三大页面：排行榜与任务提交页、一致性与开环诊断页、鼠标遥操作与真实并排对照页（`imageSmoothingEnabled=false`、子协议令牌鉴权）、顶部令牌输入条 | `web/src/pages/{Leaderboard,Agreement,Teleop}Page.tsx`、`TeleopCanvas.tsx`、`useTeleop.ts`、`App.tsx` | FR-U1–FR-U4、FR-U6、FR-U9 |
+| Vitest 单元测试（坐标映射、二进制帧解析、帧率计算、三种 SVG 图表渲染）与后端 SPA 托管测试 | `web/src/__tests__/roboarena.test.tsx`、`tests/test_serve.py` | FR-U8 |
+
+验证：`npm --prefix web run lint`（0 错）、`tsc --noEmit`（strict 0 错）、`vitest run`（6/6 通过）、`vite build`（342 ms，gzip 54.9 kB）；FastAPI 实测在真实 `workspace/` 上托管 `/` 返回 200 且 `/api/agreement`、`/api/openloop` 返回真实 PushT M4 数据。
+
+## M6 明细（✅ 2026-11-29）
+
+| 项 | 位置 | 对应需求 |
+| --- | --- | --- |
+| 三组预注册消融（训练预算 1k/3k/8k、上下文帧数 K=1 vs K=4、成功判定方式 0.95 vs 验证集校准 0.915 vs 连续最大进度） | 实跑入库 `workspace/roboarena.db` | FR-E8、RQ3 |
+| 云端放大规模配置（4090） | `configs/cloud.toml` | FR-M5 |
+| 两阶段容器镜像（Node 20 构建前端 → Python 3.12 运行时无 Node、默认 `0.0.0.0` + `--auth on`、`/api/health/live` 健康检查）与 `.dockerignore` | `Dockerfile`、`.dockerignore` | FR-S5、FR-A3 |
+| GitHub Actions 持续集成（`backend`、`frontend` 含 OpenAPI 类型漂移校验、`e2e-smoke` 玩具流水线 + 实测 `/api/leaderboard` 与 `/api/agreement`、`image` 镜像构建与存活探针） | `.github/workflows/ci.yml` | FR-C1–FR-C4 |
+| 最终项目报告与文档同步（覆盖全部 RQ1–RQ5 实测数字，清除全部待回填项） | `README.md`、`docs/ARCHITECTURE.md`、`docs/PROGRESS.md` | FR-E7、NFR-10 |
+
+### 消融实测汇总（PushT 17 策略 × 50 初始状态，M1 Max MPS）
+
+1. **训练预算消融与上下文帧数消融**：
+
+| 模型 | 配置 | 训练耗时 | 1 步验证 MSE | 50 步开环可信视野（画面/进度/综合） | 20 步进度 $\rho$（95% 策略 CI） | 20 步 MMRV | 300 步进度 $\rho$（95% 策略 CI） | 300 步 MMRV |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `wm-latent-step1000` | `K=4`, 1k 步 | 快照 | `0.001412` | 50 / 32 / 32 步 | +0.449 [-0.135, 0.800] | 0.0050 | **-0.694** [-0.881, -0.292] | 0.288 |
+| `wm-latent-step3000` | `K=4`, 3k 步 | 快照 | `0.000879` | 50 / **50** / **50 步** | **+0.654** [**+0.223, +0.866**] | **0.0030** | -0.064 [-0.631, 0.526] | 0.250 |
+| `wm-latent` | `K=4`, 8k 步 | 27m40s | **`0.000596`** | 50 / 16 / 16 步 | **+0.630** [**+0.179, +0.882**] | 0.0045 | **+0.223** [-0.392, 0.751] | **0.175** |
+| `wm-k1` | `K=1`, 8k 步 | 14m15s | `0.000786` | 50 / 35 / 35 步 | **-0.488** [-0.862, 0.072] | 0.0160 | +0.199 [-0.322, 0.647] | 0.265 |
+
+2. **成功判定方式消融（`wm-latent` 同一组评测回合）**：
+   - 仅在 `pusht/full` `val` 16,653 帧真实画面上校准阈值得到 `τ* = 0.915`：真实帧成功判定 F1 从 `0.000`（TP=0/22）升至 **`0.8936`**（精确率 `84.0%`、召回率 `95.5%`、TP=21/22、FP=4、FN=1、一致率 `99.97%`）。
+   - 用 `τ* = 0.915` 重新计算 `wm-latent` 300 步闭环成功数，全部 17 策略仍为 `0/50`（成功率 MMRV 保持 `0.355`），而连续 `mean_max_progress` 在 20 步与 300 步均给出有效区分（20 步 $\rho = +0.630$，MMRV `0.0045`）——证实长视野 0 成功来自闭环动力学漂移而非判定头。
+3. **本机环境说明**：本机未启动 OrbStack/Docker 守护进程，因此 `Dockerfile` 的本地 `docker build` 未执行（已在 `.github/workflows/ci.yml` 的 `image` 作业中配置构建与 `/api/health/live` 探针验证）；其余 `backend`、`frontend`（含 OpenAPI 类型同步比对）与 `e2e-smoke` 全部在本地完整跑通。
 
 ## 待回填
 
-- 策略排序的秩相关与区间、可信视野（M4）
-- 神经仿真器单步延迟（编码/预测/解码）与遥操作帧率（M3 补齐神经仿真器后由 `roboarena bench` 实测）
-- 世界模型的训练耗时（M3）
+全部预注册待回填项均已用本机实测数字回填完毕。

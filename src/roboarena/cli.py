@@ -7,6 +7,7 @@ import json
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import MISSING, fields
+from pathlib import Path
 from typing import Any
 
 from roboarena import __version__
@@ -24,6 +25,10 @@ from roboarena.core.errors import RoboArenaError
 from roboarena.core.log import setup_logging
 from roboarena.data.dataset import build_dataset, load_dataset, render_report, verify_dataset
 from roboarena.eval import service
+from roboarena.eval.agreement import compute_agreement
+from roboarena.eval.openloop import run_openloop
+from roboarena.eval.pipeline import run_pipeline
+from roboarena.eval.report import generate_report
 from roboarena.eval.rollouts import collect_rollouts
 from roboarena.llm.api import Message
 from roboarena.llm.gateway import Gateway
@@ -38,12 +43,11 @@ from roboarena.tasks import get_task, list_tasks
 from roboarena.tune.corpus import build_corpus, fewshot_examples, load_corpus
 from roboarena.tune.export import export_lora
 from roboarena.tune.train import train_lora
+from roboarena.worldmodel import list_worldmodel_backends
+from roboarena.worldmodel.train import train_worldmodel
 
-# 还没实现的命令 → 计划在哪个里程碑完成
-PLANNED = {
-    "report": "M4",
-    "pipeline": "M4",
-}
+# 还没实现的命令 → 计划在哪个里程碑完成（M4 起全部命令均已实现）
+PLANNED: dict[str, str] = {}
 
 
 def _table(headers: Sequence[str], rows: Sequence[Sequence[object]]) -> str:
@@ -144,6 +148,22 @@ def cmd_train_zoo(cfg: Config, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_train_worldmodel(cfg: Config, args: argparse.Namespace) -> int:
+    if args.resume is None and args.name is None:
+        raise RoboArenaError("需要 --name（新训练）或 --resume <运行编号>（续训）")
+    with Workspace(cfg.workspace.root) as ws:
+        artifact = train_worldmodel(ws, cfg, args.name or "", backend=args.backend, resume=args.resume)
+    p = artifact.params
+    mse_1 = p.get("val_1step_mse")
+    mse_c = p.get("val_copy_mse")
+    mae = p.get("val_progress_mae")
+    detail = f"一步 MSE {mse_1}（复制上一帧基线 {mse_c}）"
+    if mae is not None:
+        detail += f"，进度 MAE {mae}"
+    print(f"已训练并登记世界模型 {artifact.name}（{artifact.backend}，{p.get('steps')} 步）：{detail}")
+    return 0
+
+
 def cmd_data_rollouts(cfg: Config, args: argparse.Namespace) -> int:
     with Workspace(cfg.workspace.root) as ws:
         summary = collect_rollouts(ws, cfg)
@@ -213,6 +233,114 @@ def cmd_eval_leaderboard(cfg: Config, args: argparse.Namespace) -> int:
     ]  # fmt: skip
     print(f"任务 {cfg.task.name} ｜ 评测集 {cfg.eval.suite} ｜ 仿真器 {args.sim}")
     print(_table(("名次", "策略", "成功", "成功率", "95% Wilson 区间", "平均最大进度"), rows))
+    return 0
+
+
+def cmd_eval_agreement(cfg: Config, args: argparse.Namespace) -> int:
+    with Workspace(cfg.workspace.root) as ws:
+        rep = compute_agreement(
+            ws,
+            cfg,
+            args.worldmodel,
+            max_steps=args.max_steps,
+            sim_progress_threshold=args.sim_threshold,
+            n_boot=args.n_boot,
+        )
+    fmt = lambda v: "—" if v is None else f"{v:.3f}"  # noqa: E731
+    ci = lambda pair: "—" if pair[0] is None or pair[1] is None else f"[{pair[0]:.3f}, {pair[1]:.3f}]"  # noqa: E731
+    print(
+        f"一致性分析：任务 {rep.task} ｜ 评测集 {rep.suite} ｜ 世界模型 {rep.worldmodel} ｜ 策略数 {rep.n_policies}"
+    )
+    rows = [
+        (
+            "成功率",
+            fmt(rep.success_rate.spearman_rho),
+            ci(rep.success_rate.ci_policy),
+            ci(rep.success_rate.ci_init),
+            fmt(rep.success_rate.mmrv),
+            fmt(rep.success_rate.bias),
+            fmt(rep.success_rate.mae),
+        ),
+        (
+            "平均最大进度",
+            fmt(rep.max_progress.spearman_rho),
+            ci(rep.max_progress.ci_policy),
+            ci(rep.max_progress.ci_init),
+            fmt(rep.max_progress.mmrv),
+            fmt(rep.max_progress.bias),
+            fmt(rep.max_progress.mae),
+        ),
+    ]
+    print(_table(("口径", "Spearman ρ", "95% CI(策略)", "95% CI(初始状态)", "MMRV", "Bias", "MAE"), rows))
+    return 0
+
+
+def cmd_eval_openloop(cfg: Config, args: argparse.Namespace) -> int:
+    with Workspace(cfg.workspace.root) as ws:
+        ol = run_openloop(
+            ws,
+            cfg,
+            args.worldmodel,
+            dataset_name=args.dataset,
+            split=args.split,
+            n_episodes=args.episodes,
+            horizon=args.horizon,
+            force=args.force,
+        )
+    print(
+        f"开环诊断：{ol.task}/{ol.worldmodel} ｜ 数据集 {ol.dataset}（{ol.split}，{ol.n_episodes} 回合，H={ol.horizon}）"
+    )
+    print(
+        f"可信视野：综合 {ol.trusted_horizon} 步（画面 MSE≤{ol.pixel_threshold}: {ol.trusted_horizon_pixel} 步，"
+        f"进度 MAE≤{ol.progress_threshold}: {ol.trusted_horizon_progress} 步）"
+    )
+    key_steps = {1, 2, 5, 10, 20, 30, 50, ol.horizon}
+    rows = [
+        (
+            p.step,
+            f"{p.mse:.6f}",
+            f"{p.psnr:.2f}",
+            f"{p.copy_init_mse:.6f}",
+            f"{p.copy_prev_mse:.6f}",
+            "—" if p.progress_mae is None else f"{p.progress_mae:.4f}",
+        )
+        for p in ol.curve
+        if p.step in key_steps or ol.horizon <= 10
+    ]
+    print(_table(("步数", "预测 MSE", "PSNR(dB)", "静止基线 MSE", "单步复制 MSE", "进度 MAE"), rows))
+    return 0
+
+
+def cmd_report(cfg: Config, args: argparse.Namespace) -> int:
+    with Workspace(cfg.workspace.root) as ws:
+        out_dir = Path(args.out) if args.out else None
+        path = generate_report(
+            ws,
+            cfg,
+            args.worldmodel,
+            out_dir=out_dir,
+            max_steps=args.max_steps,
+            openloop_horizon=args.horizon,
+            openloop_episodes=args.episodes,
+        )
+    print(f"已生成报告与图表：{path}")
+    return 0
+
+
+def cmd_pipeline(cfg: Config, args: argparse.Namespace) -> int:
+    with Workspace(cfg.workspace.root) as ws:
+        res = run_pipeline(
+            ws,
+            cfg,
+            worldmodel_name=args.worldmodel,
+            openloop_horizon=args.horizon,
+            openloop_episodes=args.episodes,
+        )
+    print(
+        f"流水线完成：任务 {res.task} ｜ 数据集 {res.dataset} ｜ 评测集 {res.suite} ｜ "
+        f"世界模型 {res.worldmodel} ｜ 策略数 {res.n_policies}"
+    )
+    print(f"报告：{res.report_path}")
     return 0
 
 
@@ -571,6 +699,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     leaf(train, "zoo", "训练并登记整个策略库（已有的跳过）", cmd_train_zoo)
 
+    p = leaf(train, "worldmodel", "训练一个世界模型并登记", cmd_train_worldmodel)
+    p.add_argument(
+        "--backend",
+        default=None,
+        choices=list_worldmodel_backends(),
+        help="世界模型后端（省略时用 worldmodel.backend）",
+    )
+    p.add_argument("--name", help="登记的名称")
+    p.add_argument("--resume", metavar="运行编号", help="从这次运行的最后一个检查点接着训练")
+
     policy = group("policy", "策略注册表")
     p = leaf(policy, "add", "登记一个不需要训练的策略", cmd_policy_add)
     p.add_argument("--name", required=True)
@@ -588,6 +726,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--force", action="store_true", help="已有结果时删掉重跑")
     p = leaf(ev, "leaderboard", "排行榜：成功率与 Wilson 区间", cmd_eval_leaderboard)
     p.add_argument("--sim", default=service.REAL)
+    p = leaf(
+        ev, "agreement", "真实仿真器与神经仿真器的排序一致性（Spearman ρ、区间、MMRV）", cmd_eval_agreement
+    )
+    p.add_argument("--worldmodel", required=True, metavar="名称")
+    p.add_argument("--max-steps", type=int, default=None, help="只统计指定步数上限的评测")
+    p.add_argument("--sim-threshold", type=float, default=None, help="可选：覆盖神经仿真器成功判定进度阈值")
+    p.add_argument("--n-boot", type=int, default=2000, help="Bootstrap 重采样次数")
+    p = leaf(ev, "openloop", "开环误差曲线与可信视野诊断", cmd_eval_openloop)
+    p.add_argument("--worldmodel", required=True, metavar="名称")
+    p.add_argument("--dataset", default=None, help="数据集名称（省略时用世界模型训练数据集）")
+    p.add_argument("--split", default="val", choices=["train", "val", "test"])
+    p.add_argument("--horizon", type=int, default=50, help="开环展开步数")
+    p.add_argument("--episodes", type=int, default=32, help="抽取回合数")
+    p.add_argument("--force", action="store_true", help="忽略缓存重新计算")
 
     llm = group("llm", "模型网关")
     leaf(llm, "list", "配置里的语言模型", cmd_llm_list)
@@ -654,10 +806,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--auth", choices=["off", "on"], help="鉴权开关：off 仅限本机回环，on 强制 Bearer 令牌")
 
     p = leaf(sub, "bench", "延迟基准：测量仿真步进、PNG 编码与策略推理耗时分布", cmd_bench)
-    p.add_argument("--sim", default=service.REAL, help="仿真器名称（当前支持 real；神经仿真器在 M3 加入）")
+    p.add_argument("--sim", default=service.REAL, help="仿真器名称（real 或已登记的世界模型名）")
     p.add_argument("--policy", metavar="名称", help="可选：一并测量该已登记策略的单步推理耗时")
     p.add_argument("--steps", type=int, default=100, help="正式计时的步数")
     p.add_argument("--warmup", type=int, default=10, help="预热步数（不计入统计）")
+
+    p = leaf(sub, "report", "从结果库生成评测与一致性报告及 SVG 图表", cmd_report)
+    p.add_argument("--worldmodel", required=True, metavar="名称")
+    p.add_argument("--out", metavar="目录", help="输出目录（默认 workspace/reports/<世界模型>/）")
+    p.add_argument("--max-steps", type=int, default=None)
+    p.add_argument("--horizon", type=int, default=50)
+    p.add_argument("--episodes", type=int, default=32)
+
+    p = leaf(sub, "pipeline", "按配置一键幂等运行完整离线流程（数据→策略→仿真器→评测→报告）", cmd_pipeline)
+    p.add_argument("--worldmodel", default="wm-latent", metavar="名称")
+    p.add_argument("--horizon", type=int, default=50)
+    p.add_argument("--episodes", type=int, default=32)
 
     for name, milestone in PLANNED.items():
         p = leaf(sub, name, f"（尚未实现，{milestone}）", cmd_planned)
