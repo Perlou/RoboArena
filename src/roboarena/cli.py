@@ -30,7 +30,9 @@ from roboarena.llm.gateway import Gateway
 from roboarena.policies import list_policy_backends
 from roboarena.policies.train import train_policy
 from roboarena.policies.zoo import build_zoo
+from roboarena.serve import benchmark_latency, run_server
 from roboarena.store.registry import delete_artifact, list_artifacts, register_artifact
+from roboarena.store.tokens import TOKEN_ROLES, create_token, list_tokens, revoke_token
 from roboarena.store.workspace import Workspace
 from roboarena.tasks import get_task, list_tasks
 from roboarena.tune.corpus import build_corpus, fewshot_examples, load_corpus
@@ -41,9 +43,6 @@ from roboarena.tune.train import train_lora
 PLANNED = {
     "report": "M4",
     "pipeline": "M4",
-    "bench": "M5a",
-    "serve": "M5a",
-    "token": "M5a",
 }
 
 
@@ -449,6 +448,78 @@ def cmd_tune_export(cfg: Config, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_token_create(cfg: Config, args: argparse.Namespace) -> int:
+    with Workspace(cfg.workspace.root) as ws:
+        record, plaintext = create_token(ws, args.name, args.role)
+    print(f"已签发令牌 {record.name}（编号 {record.id}，角色 {record.role}）")
+    print(f"令牌明文：{plaintext}")
+    print("请立即妥善保存：数据库里只存哈希，明文不会再次显示。")
+    return 0
+
+
+def cmd_token_list(cfg: Config, args: argparse.Namespace) -> int:
+    with Workspace(cfg.workspace.root) as ws:
+        items = list_tokens(ws, include_revoked=not args.active_only)
+    if not items:
+        print("还没有签发任何令牌")
+        return 0
+    rows = [
+        (t.id, t.name, t.role, t.created_at, f"已吊销（{t.revoked_at}）" if t.revoked_at else "有效")
+        for t in items
+    ]
+    print(_table(("编号", "名称", "角色", "签发时间", "状态"), rows))
+    return 0
+
+
+def cmd_token_revoke(cfg: Config, args: argparse.Namespace) -> int:
+    with Workspace(cfg.workspace.root) as ws:
+        record = revoke_token(ws, args.name)
+    print(f"已吊销令牌 {record.name}（时间 {record.revoked_at}）")
+    return 0
+
+
+def cmd_serve(cfg: Config, args: argparse.Namespace) -> int:
+    overrides: list[str] = []
+    if args.host is not None:
+        overrides.append(f'serve.host="{args.host}"')
+    if args.port is not None:
+        overrides.append(f"serve.port={args.port}")
+    if args.auth is not None:
+        overrides.append(f'serve.auth="{args.auth}"')
+    eff = with_overrides(cfg, overrides) if overrides else cfg
+    run_server(eff)
+    return 0
+
+
+def cmd_bench(cfg: Config, args: argparse.Namespace) -> int:
+    with Workspace(cfg.workspace.root) as ws:
+        result = benchmark_latency(
+            ws,
+            cfg,
+            sim=args.sim,
+            policy_name=args.policy,
+            steps=args.steps,
+            warmup=args.warmup,
+        )
+    policy_note = f" ｜ 策略 {result.policy}" if result.policy else ""
+    print(
+        f"延迟基准：任务 {result.task} ｜ 仿真器 {result.sim}{policy_note} ｜ "
+        f"预热 {result.warmup} 步，正式 {result.steps} 步"
+    )
+    rows = [
+        (s.stage, f"{s.mean_ms:.3f}", f"{s.p50_ms:.3f}", f"{s.p95_ms:.3f}")
+        for s in (*result.stages, result.total)
+    ]
+    print(_table(("环节", "均值（ms）", "p50（ms）", "p95（ms）"), rows))
+    budget_ms = 1000.0 / result.control_hz
+    verdict = "满足" if result.total.p50_ms <= budget_ms else "超出"
+    print(
+        f"实测吞吐：{result.achieved_hz:.1f} Hz（目标控制频率 {result.control_hz:.1f} Hz，"
+        f"每帧预算 {budget_ms:.1f} ms，{verdict}）"
+    )
+    return 0
+
+
 def cmd_planned(cfg: Config, args: argparse.Namespace) -> int:
     print(f"命令 {args.command} 尚未实现，计划在 {PLANNED[args.command]} 完成。", file=sys.stderr)
     return 2
@@ -567,6 +638,26 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = leaf(group("runs", "运行记录"), "list", "最近的运行", cmd_runs_list)
     p.add_argument("--limit", type=int, default=20)
+
+    token = group("token", "API 令牌管理（FR-A1）")
+    p = leaf(token, "create", "签发新令牌（明文只显示一次）", cmd_token_create)
+    p.add_argument("--name", required=True, metavar="名称", help="令牌名称（全局唯一）")
+    p.add_argument("--role", default="read", choices=TOKEN_ROLES, help="权限角色：read 只读，write 可写")
+    p = leaf(token, "list", "列出已签发的令牌", cmd_token_list)
+    p.add_argument("--active-only", action="store_true", help="只显示未吊销的令牌")
+    p = leaf(token, "revoke", "吊销指定名称的令牌", cmd_token_revoke)
+    p.add_argument("--name", required=True, metavar="名称")
+
+    p = leaf(sub, "serve", "启动 FastAPI 在线服务", cmd_serve)
+    p.add_argument("--host", help="监听地址；非回环地址须配合 --auth on")
+    p.add_argument("--port", type=int, help="监听端口")
+    p.add_argument("--auth", choices=["off", "on"], help="鉴权开关：off 仅限本机回环，on 强制 Bearer 令牌")
+
+    p = leaf(sub, "bench", "延迟基准：测量仿真步进、PNG 编码与策略推理耗时分布", cmd_bench)
+    p.add_argument("--sim", default=service.REAL, help="仿真器名称（当前支持 real；神经仿真器在 M3 加入）")
+    p.add_argument("--policy", metavar="名称", help="可选：一并测量该已登记策略的单步推理耗时")
+    p.add_argument("--steps", type=int, default=100, help="正式计时的步数")
+    p.add_argument("--warmup", type=int, default=10, help="预热步数（不计入统计）")
 
     for name, milestone in PLANNED.items():
         p = leaf(sub, name, f"（尚未实现，{milestone}）", cmd_planned)

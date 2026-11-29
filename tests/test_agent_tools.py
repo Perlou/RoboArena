@@ -128,6 +128,7 @@ def test_overrides_cannot_touch_locked_sections_or_carry_paths():
         ('llm.models.x.base_url="http://evil.test"', "llm.models.x.base_url 不能通过工具修改"),
         ('llm.default="x"', "不能通过工具修改"),
         ('task.name="toy"', "不能通过工具修改"),
+        ('serve.auth="off"', "serve.auth 不能通过工具修改"),
         ('data.name="../x"', "不能出现文件路径"),
         ("eval.seed=3", "这里只能改 policy 段的配置项，不能改 eval.seed"),
     ]:
@@ -271,8 +272,9 @@ def test_describe_config_hides_the_gateway_and_workspace(ctx):
     }  # fmt: skip
     everything = [i["key"] for i in execute(ctx, "describe_config", {})["items"]]
     assert "policy.lr" in everything and "seed" in everything
-    assert not [k for k in everything if k.startswith(("llm.", "workspace."))]
+    assert not [k for k in everything if k.startswith(("llm.", "workspace.", "serve."))]
     assert "不在工具里展示" in execute(ctx, "describe_config", {"section": "llm"})["error"]
+    assert "不在工具里展示" in execute(ctx, "describe_config", {"section": "serve"})["error"]
     assert execute(ctx, "describe_config", {"section": "nope"})["error"].startswith("没有名为 nope 的配置段")
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from roboarena.config import Config
@@ -54,7 +55,13 @@ def create_suite(ws: Workspace, cfg: Config) -> Suite:
 
 
 def run_eval(
-    ws: Workspace, cfg: Config, policy_name: str, sim: str = REAL, *, force: bool = False
+    ws: Workspace,
+    cfg: Config,
+    policy_name: str,
+    sim: str = REAL,
+    *,
+    force: bool = False,
+    on_progress: Callable[[float], None] | None = None,
 ) -> EvalOutcome:
     """评测一个已注册的策略。同一次评测已有结果时直接返回，force=True 则删掉重跑。"""
     task = get_task(cfg.task.name)
@@ -75,6 +82,8 @@ def run_eval(
     if (existing := eval_store.find_eval(ws, key)) is not None:
         if existing["status"] == "done" and not force:
             rows = eval_store.episodes_of(ws, existing["id"])
+            if on_progress is not None:
+                on_progress(1.0)
             return EvalOutcome(
                 existing["id"], policy_name, sim, len(rows), sum(r["success"] for r in rows), True
             )
@@ -93,6 +102,7 @@ def run_eval(
             n_exec=n_exec,
             batch=cfg.eval.batch,
             make_rng=lambda start: make_rng(cfg.eval.seed, f"eval:{policy_name}:{start}"),
+            on_progress=on_progress,
         )
         eval_store.save_episodes(
             ws, eval_id, [(i, r.success, r.max_progress, r.steps) for i, r in enumerate(results)]

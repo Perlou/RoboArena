@@ -1,6 +1,6 @@
 # 开发进度
 
-> 最后更新：2026-11-29 ｜ 当前里程碑：**A3 领域小模型已完成**（应用层 A1–A3 闭环；下一步 M5a 服务）
+> 最后更新：2026-11-29 ｜ 当前里程碑：**M5a 服务已完成**（下一步 M3 神经仿真器）
 >
 > 状态：✅ 完成并验证 ｜ 🚧 进行中 ｜ ⏳ 未开始。需求编号见 [REQUIREMENTS.md](./REQUIREMENTS.md)；表里按执行顺序排。
 
@@ -16,7 +16,7 @@
 | A1 | 模型网关、工具注册表、AI 评测骨架 | ✅ | 单步用例在假模型上的得分可预先算出；本机模型经统一模板路径重测选型数据并完成抽查 |
 | A2 | Agent | ✅ | 任务完成率、幻觉率、越权次数有实测数字并完成人工抽查 |
 | A3 | 领域小模型 | ✅ | 语料、LoRA 微调与导出走通；五种配置、量化前后、接回 Agent 均有实测数字与人工抽查 |
-| M5a | 服务、鉴权、可观测性、对话接口 | ⏳ | 接口测试通过 |
+| M5a | 服务、鉴权、可观测性、对话接口 | ✅ | HTTP/WebSocket、鉴权、限流、后台任务、可观测性、对话与基准接口全部测试通过并实跑验证 |
 | M3 | 神经仿真器 | ⏳ | 一步预测优于复制上一帧；判定头误差有报告 |
 | M4 | 评测与一致性分析 | ⏳ | 得到秩相关及其区间 |
 | M5b | React 前端（P2） | ⏳ | 浏览器里能看排行榜、能推一回合 |
@@ -355,19 +355,47 @@ M2 的已知缺口：
 2. **A3 人工复核（20 条随机抽查，种子 2026）**：覆盖 C2–C5（含 R1/R2）正确与错误用例，**20/20 检查器判定准确**（0 误判）。
 3. **对 RQ5 的直接回答**：在 11 个工具的规模下，LoRA 微调相对 1.5B 零样本（C2）提升显著，量化到 Q4_K_M（986 MB）无掉点并把延迟压缩到 7B 的一半以下（多步 Agent 快 3.4 倍），在轻度正则化下可接近 7B 的多步任务完成率（0.808 vs 0.885，`p = 0.388`）；但在未见参数组合（`heldout`）上并不显著胜过 6-shot（C3），且高步数微调容易遗忘已见工具的可选参数——在工具数不多、没有严格延迟/体积约束时，少样本提示仍是性价比极高的基线。
 
+## M5a 明细（✅ 2026-11-29）
+
+| 项 | 位置 | 对应需求 |
+| --- | --- | --- |
+| 服务配置段 `[serve]` 与校验；Agent 工具锁定并隐藏 `serve` 段；SQLite 并发 `busy_timeout` | `config.py`、`agent/tools.py`、`store/db.py` | FR-A3、NFR-7 |
+| API 令牌存储（只存 SHA-256，明文仅签发时返回一次，支持吊销）；后台任务存储（FIFO、启动清理遗留 `running → interrupted`） | `store/tokens.py`、`store/jobs.py`、`store/suites.py`、`store/evals.py` | FR-A1、FR-S2 |
+| 鉴权、非回环强鉴权启动拦截、WebSocket 子协议握手鉴权、进程内滑动窗口限流 | `serve/auth.py` | FR-A2、FR-A3、FR-A4、FR-A5 |
+| Prometheus 文本指标端点（请求数/延迟、推理各环节耗时、遥操作会话与帧耗时、任务队列与总数） | `serve/metrics.py` | FR-O3 |
+| 后台串行任务执行器（批级进度写回、`trace_id` 恢复、启动清理遗留运行中任务与运行记录） | `serve/worker.py`、`eval/runner.py`、`eval/service.py` | FR-S2、FR-O2 |
+| FastAPI 应用：健康检查（`/api/health/live`、`/api/health/ready`）、全部查询接口、任务接口、Agent 对话接口（`POST /api/chat`、`GET /api/chat/{session_id}`，令牌角色映射到工具权限）、`X-Request-ID` 与无令牌结构化 JSON 日志中间件 | `serve/app.py`、`serve/schemas.py` | FR-S1、FR-S2、FR-S4、FR-O1–O4、FR-G3 |
+| 遥操作 WebSocket 通道（`/ws/teleop`：握手鉴权、在线并发上限、服务端定频步进、PNG 二进制帧；当前接通 `real`，M3 补齐神经仿真器） | `serve/teleop.py` | FR-S3、FR-A4、FR-A5 |
+| 延迟基准命令（测量 `sim_step`、`encode_png` 与可选 `policy_act` 的均值/p50/p95 与实测 Hz） | `serve/bench.py` | FR-S4 |
+| 命令行：`token create\|list\|revoke`、`serve`、`bench`；依赖加入 `fastapi`、`uvicorn[standard]`、`prometheus-client` | `cli.py`、`pyproject.toml` | FR-A1、FR-S4 |
+
+### 实测与验证（本机 M1 Max）
+
+1. **PushT 真实仿真器与编码延迟基准**（`roboarena bench --config configs/local.toml --steps 100 --warmup 10`）：
+
+| 组合 | 环节 | 均值（ms） | p50（ms） | p95（ms） | 实测吞吐 |
+| --- | --- | --- | --- | --- | --- |
+| `pusht` + `real` | `sim_step` / `encode_png` / **total** | 1.459 / 0.111 / **1.581** | 1.430 / 0.105 / **1.562** | 1.725 / 0.151 / **1.889** | **640.0 Hz**（满足 10 Hz） |
+| `pusht` + `real` + `bc` 策略 | `policy_act` / `sim_step` / `encode_png` / **total** | 2.046 / 1.704 / 0.123 / **3.893** | 1.994 / 1.666 / 0.116 / **3.842** | 2.371 / 1.918 / 0.165 / **4.369** | **260.3 Hz**（满足 10 Hz） |
+
+2. **真实工作区服务冒烟验证**：在现有 `workspace/`（17 个 PushT 策略）上跑通 `/api/health/live`、`/api/health/ready`（`db_ok=true, worker_alive=true`）、`/api/leaderboard`（17 行，`bc` 23/50 = 0.460 居首）、`/api/runs`、`/metrics`（123 行 Prometheus 文本）与 `X-Request-ID` 响应头；并实跑 `roboarena token create|list|revoke`。
+3. **已知留给后续里程碑的部分**：
+   - `/api/agreement` 与 `/api/openloop` 在 M4 补齐（当前未知世界模型返 404，已登记世界模型返 501）。
+   - `/ws/teleop` 与 `roboarena bench` 当前支持 `real` 仿真器；神经仿真器推理各环节（编码/预测/解码）与并排对照在 M3 补齐。
+   - 容器镜像（FR-S5）与 CI（FR-C）在 M6 补齐。
+
 ## 下一步
 
-应用层 A1–A3 已全部收口，接下来按原定顺序推进：
+M5a 服务已收口，接下来按原定顺序推进：
 
-1. **M5a**：服务、鉴权、可观测性、对话接口（含 `serve`、`token`）
-2. **M3**：神经仿真器（先按 M2 留下的三个数据问题改进分层切分与角度表示）
-3. **M4**：评测与一致性分析（秩相关、Bootstrap 区间、可信视野）
-4. **M5b / M6**：前端（P2，需在 M4 出数之后）与收尾报告、容器、CI
+1. **M3**：神经仿真器（先按 M2 留下的三个数据问题改进按成功分层切分与块朝向表示，再训练隐空间世界模型与判定头，并接入 `NeuralSim`、`bench` 与 `/ws/teleop`）
+2. **M4**：评测与一致性分析（秩相关、Bootstrap 区间、MMRV、开环误差曲线、可信视野、`/api/agreement`、`/api/openloop`、`report`、`pipeline`）
+3. **M5b / M6**：前端（P2，需在 M4 出数之后）与消融、报告、容器镜像、CI
 
-本机环境（2026-11-29 核对）：Ollama 0.17.5；已装模型 `qwen2.5:7b`（4.7 GB）、`qwen3.5:0.8b`（1.04 GB）、`qwen2.5-1.5b-base:{f16,q4-k-m}`、`roboarena-1.5b:{f16,q4-k-m}`、`roboarena-1.5b-r2:{f16,q4-k-m}`；HF 缓存已含完整 `Qwen/Qwen2.5-1.5B-Instruct`（3.09 GB）；项目环境已通过 `uv sync --extra tune` 安装 `transformers==5.24.1`、`peft==0.22.0`。
+本机环境（2026-11-29 核对）：Ollama 0.17.5；已装模型 `qwen2.5:7b`（4.7 GB）、`qwen3.5:0.8b`（1.04 GB）、`qwen2.5-1.5b-base:{f16,q4-k-m}`、`roboarena-1.5b:{f16,q4-k-m}`、`roboarena-1.5b-r2:{f16,q4-k-m}`；HF 缓存已含完整 `Qwen/Qwen2.5-1.5B-Instruct`（3.09 GB）；项目环境已装 `fastapi==0.165.0`、`uvicorn==0.55.0`、`prometheus-client==0.26.0` 与可选组 `tune`（`transformers==5.24.1`、`peft==0.22.0`）。
 
 ## 待回填
 
 - 策略排序的秩相关与区间、可信视野（M4）
-- 神经仿真器单步延迟、遥操作帧率（M5a）
+- 神经仿真器单步延迟（编码/预测/解码）与遥操作帧率（M3 补齐神经仿真器后由 `roboarena bench` 实测）
 - 世界模型的训练耗时（M3）

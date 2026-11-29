@@ -193,6 +193,18 @@ class TuneConfig:
 
 
 @dataclass
+class ServeConfig:
+    """在线服务（M5a）：监听地址、鉴权、限流与遥操作并发上限。"""
+
+    host: str = "127.0.0.1"  # 监听地址；监听非回环地址而 auth="off" 时服务拒绝启动
+    port: int = 8000  # 监听端口
+    auth: str = "off"  # off 仅限本机回环免令牌，on 强制 API 令牌鉴权
+    jobs_rate_limit: int = 20  # 滑动窗口内单个调用方最多提交几次任务
+    jobs_rate_window_s: float = 60.0  # 提交任务的限流窗口（秒）
+    max_teleop_sessions: int = 2  # 同时在线的遥操作会话数上限
+
+
+@dataclass
 class Config:
     seed: int = 0
     workspace: WorkspaceConfig = field(default_factory=WorkspaceConfig)
@@ -206,6 +218,7 @@ class Config:
     llm: LLMConfig = field(default_factory=LLMConfig)
     agent: AgentConfig = field(default_factory=AgentConfig)
     tune: TuneConfig = field(default_factory=TuneConfig)
+    serve: ServeConfig = field(default_factory=ServeConfig)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -218,6 +231,7 @@ class Config:
 
 
 LLM_BACKENDS = ("openai", "ollama")
+SERVE_AUTH_MODES = ("off", "on")
 _NAME = re.compile(r"[A-Za-z0-9_-]+")
 
 
@@ -297,6 +311,17 @@ def _validate(cfg: Config) -> None:
             raise ConfigError(
                 f"配置项 llm.models.{name}.backend 应为 {'、'.join(LLM_BACKENDS)} 之一，实际是 {model.backend!r}"
             )
+    serve = cfg.serve
+    if serve.auth not in SERVE_AUTH_MODES:
+        raise ConfigError(f"配置项 serve.auth 应为 {'、'.join(SERVE_AUTH_MODES)} 之一，实际是 {serve.auth!r}")
+    if not 1 <= serve.port <= 65535:
+        raise ConfigError(f"配置项 serve.port 应在 1 到 65535 之间：{serve.port}")
+    if serve.jobs_rate_limit <= 0:
+        raise ConfigError(f"配置项 serve.jobs_rate_limit 应大于 0：{serve.jobs_rate_limit}")
+    if serve.jobs_rate_window_s <= 0:
+        raise ConfigError(f"配置项 serve.jobs_rate_window_s 应大于 0：{serve.jobs_rate_window_s}")
+    if serve.max_teleop_sessions <= 0:
+        raise ConfigError(f"配置项 serve.max_teleop_sessions 应大于 0：{serve.max_teleop_sessions}")
 
 
 def split_override(item: str) -> tuple[str, Any]:

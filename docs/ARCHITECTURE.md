@@ -416,7 +416,7 @@ n_exec = …
 ```
 
 用标准库 `tomllib` 读取。未知的键直接报错，避免拼错的配置项被悄悄忽略。
-已实现的配置段：`workspace`、`task`、`data`、`rollouts`、`policy`、`diffusion`、`zoo`、`eval`、`llm`、`agent`、`tune`；`worldmodel` 在 M3 加入，
+已实现的配置段：`workspace`、`task`、`data`、`rollouts`、`policy`、`diffusion`、`zoo`、`eval`、`llm`、`agent`、`tune`、`serve`；`worldmodel` 在 M3 加入，
 应用层的 `llm`、`agent`、`tune` 见第 16 节。
 环境变量 `ROBOARENA_QUICK=1` 等价于选用 `quick.toml`。
 
@@ -451,7 +451,7 @@ roboarena tune corpus|train|export    生成微调语料；LoRA 微调；合并�
 roboarena pipeline              按配置依次执行机器人一侧的全部离线步骤（不含应用层）
 ```
 
-已实现到 `eval leaderboard` 为止，加上应用层的 `llm list|ping`、`agent tools`、`chat`、`aieval run|report`（`toolcall` 与 `task` 两套）与 `tune corpus|train|export`；`train worldmodel` 与 `eval run --sim <世界模型>` 属于 M3；其余命令随各里程碑加入，见 PROGRESS。
+已实现到 `eval leaderboard` 为止，加上应用层的 `llm list|ping`、`agent tools`、`chat`、`aieval run|report`（`toolcall` 与 `task` 两套）、`tune corpus|train|export` 以及服务层的 `serve`、`token create|list|revoke`、`bench`；`train worldmodel` 与 `eval run --sim <世界模型>` 属于 M3；`report`、`pipeline`、`eval agreement|openloop` 属于 M4。
 `aieval run` 的参数：`--suite toolcall|task`、`--model 名称…`（省略时用 `llm.default`）、`--seeds`（默认 0 1 2）、`--bucket`（仅 `toolcall`）、`--fewshot-corpus` / `--fewshot-k`（仅 `toolcall`，C3 少样本）、`--limit`（试跑用，用例集的指纹会不同）、`--force`。
 每个子命令都接受 `--config` 和若干 `--set 键=值` 覆盖。`pipeline` 是幂等的：已完成且输入指纹未变的步骤会跳过。
 
@@ -470,12 +470,13 @@ roboarena pipeline              按配置依次执行机器人一侧的全部离
 | `GET /api/artifacts?task=&kind=` | 策略与世界模型列表 |
 | `GET /api/suites?task=` | 评测集列表 |
 | `GET /api/leaderboard?suite=&sim=` | 各策略的成功率与 Wilson 区间 |
-| `GET /api/agreement?suite=&worldmodel=` | 秩相关及区间、MMRV、偏差、散点数据 |
-| `GET /api/openloop?worldmodel=` | 开环误差曲线、基线曲线、可信视野 |
+| `GET /api/agreement?suite=&worldmodel=` | 秩相关及区间、MMRV、偏差、散点数据（M4 补齐，当前未找到世界模型返 404，已登记返 501） |
+| `GET /api/openloop?worldmodel=` | 开环误差曲线、基线曲线、可信视野（M4 补齐，同上） |
 | `GET /api/runs`、`GET /api/runs/{id}` | 运行记录与指标曲线 |
 | `GET /api/evals/{id}/episodes` | 某次评测的逐回合结果 |
-| `POST /api/jobs` | 提交评测任务 |
+| `POST /api/jobs` | 提交评测任务（需可写权限，受滑动窗口限流） |
 | `GET /api/jobs`、`GET /api/jobs/{id}` | 任务状态与进度 |
+| `POST /api/chat`、`GET /api/chat/{session_id}` | Agent 对话接口与历史记录（只读令牌仅能调只读工具；需确认工具须可写令牌 + `confirm=true`） |
 
 所有引用都用数据库里的名称或编号，接口不接受文件路径。
 `GET` 接口需要只读权限，`POST /api/jobs` 与遥操作需要可写权限；健康检查与 `/metrics` 的鉴权见 9.5。
@@ -509,6 +510,7 @@ roboarena pipeline              按配置依次执行机器人一侧的全部离
 
 模型推理在工作线程里执行，不阻塞事件循环。同时在线的会话数有上限（默认 2），超出则拒绝。
 把鼠标位置换算成动作是前端的事：PushT 的动作恰好是画面上的一个点，按 `action_low`、`action_high` 线性映射即可。
+M5a 阶段先接通真实仿真器（`worldmodel = "real"`）以及握手鉴权、会话上限、定频步进与 PNG 二进制帧编码；M3 补齐神经仿真器与并排对照。
 
 ### 9.4 前端
 
@@ -642,7 +644,7 @@ PushT 的全流程冒烟在本机手动跑。
 | 开发：`pytest`、`ruff`、`pyright` | 测试与检查 |
 | 前端：`react`、`react-router`、`vite`、`typescript`、`vitest`、`openapi-typescript` | 页面、构建、测试、接口类型生成 |
 
-上表里已经装上的是前六行（`httpx` 在 A1 加入；`transformers`、`peft` 在 A3 加入可选依赖组 `tune`）与开发依赖，其余在用到它的里程碑加入，版本按当时的稳定版确定并写进锁文件。
+上表里已经装上的是除 `matplotlib` 与前端包外的全部后端依赖（`httpx` 在 A1 加入；`transformers`、`peft` 在 A3 加入可选依赖组 `tune`；`fastapi`、`uvicorn[standard]`、`prometheus-client` 在 M5a 加入）与开发依赖，其余在用到它的里程碑加入，版本按当时的稳定版确定并写进锁文件。
 
 `gym-pusht` 声明依赖 `pygame` 与带界面的 `opencv-python`。沿用课程仓库已验证的做法：
 在 `[tool.uv] override-dependencies` 里把这两个排除，改用 `pygame-ce` 与 headless 版 OpenCV。
@@ -711,7 +713,8 @@ v0.3 加入，对应需求 FR-L、FR-G、FR-V、FR-F。指标定义、用例分�
 | `agent` | 8 | 工具、循环、权限、记忆、结果校验 | `llm` 与层级更低的单元 |
 | `aieval` | 9 | 用例、固定工作区、运行、打分 | 以上全部 |
 | `tune` | 10 | 语料、微调、导出 | 以上全部 |
-| `serve`、`cli` | 11 | | |
+| `serve` | 11 | FastAPI 服务、鉴权、指标、任务队列、遥操作、延迟基准 | 以上全部（不含 `cli`） |
+| `cli` | 12 | 命令行入口（可调用 `serve`，不直接导入 FastAPI/Uvicorn） | 以上全部 |
 
 `eval` 是 6，所以第 3 节图里的单元都导入不了应用层，`tests/test_architecture.py` 的层级检查原样适用。另加三条：
 

@@ -183,3 +183,19 @@ def test_agent_limits_have_defaults_and_are_validated():
             load_config(overrides=[f"agent.{key}=0"])
     with pytest.raises(ConfigError, match="agent.max_seconds 应大于 0"):
         load_config(overrides=["agent.max_seconds=0"])
+
+
+def test_serve_config_defaults_and_validation():
+    serve = Config().serve
+    assert (serve.host, serve.port, serve.auth) == ("127.0.0.1", 8000, "off")
+    assert serve.jobs_rate_limit > 0 and serve.max_teleop_sessions > 0
+    for override, msg in [
+        ('serve.auth="basic"', "serve.auth 应为 off、on 之一"),
+        ("serve.port=0", "serve.port 应在 1 到 65535 之间"),
+        ("serve.port=70000", "serve.port 应在 1 到 65535 之间"),
+        ("serve.jobs_rate_limit=0", "serve.jobs_rate_limit 应大于 0"),
+        ("serve.jobs_rate_window_s=0", "serve.jobs_rate_window_s 应大于 0"),
+        ("serve.max_teleop_sessions=0", "serve.max_teleop_sessions 应大于 0"),
+    ]:
+        with pytest.raises(ConfigError, match=msg):
+            load_config(overrides=[override])

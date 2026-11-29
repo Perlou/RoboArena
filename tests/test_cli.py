@@ -67,7 +67,7 @@ def test_task_list(run):
     assert code == 0 and "\ntoy：" in out and '"max_steps": 30' in out and out.startswith("pusht：")
 
 
-@pytest.mark.parametrize("command", ["report", "pipeline", "bench", "serve", "token"])
+@pytest.mark.parametrize("command", ["report", "pipeline"])
 def test_planned_commands_say_so(run, command):
     code, _, err = run(command)
     assert code == 2 and "尚未实现" in err
@@ -261,3 +261,34 @@ def test_tune_corpus_and_fewshot_aieval_cli(run, scripted):
         "2",
     )
     assert code == 0 and "qwen7b 种子 0：合法 2/2" in out
+
+
+def test_token_bench_and_serve_cli(run, monkeypatch):
+    # token create / list / revoke
+    assert "还没有签发任何令牌" in run("token", "list")[1]
+    code, out, _ = run("token", "create", "--name", "ops", "--role", "write")
+    assert code == 0 and "令牌明文：ra_" in out
+    plaintext = next(line.split("：", 1)[1] for line in out.splitlines() if line.startswith("令牌明文："))
+
+    code, out, _ = run("token", "list")
+    assert code == 0 and "ops" in out and "write" in out and "有效" in out
+    assert plaintext not in out  # 列表不显示明文
+
+    code, out, _ = run("token", "revoke", "--name", "ops")
+    assert code == 0 and "已吊销令牌 ops" in out
+    assert "已吊销" in run("token", "list")[1]
+
+    # bench
+    code, out, _ = run("bench", "--steps", "10", "--warmup", "2")
+    assert code == 0 and "sim_step" in out and "encode_png" in out and "实测吞吐" in out
+
+    # serve：非回环未开鉴权报错；正常参数调用 run_server
+    code, _, err = run("serve", "--host", "0.0.0.0", "--auth", "off")
+    assert code == 1 and "必须启用鉴权" in err
+
+    captured: list[tuple[str, int, str]] = []
+    monkeypatch.setattr(
+        cli, "run_server", lambda cfg: captured.append((cfg.serve.host, cfg.serve.port, cfg.serve.auth))
+    )
+    code, _, _ = run("serve", "--host", "0.0.0.0", "--port", "9123", "--auth", "on")
+    assert code == 0 and captured == [("0.0.0.0", 9123, "on")]

@@ -4,7 +4,7 @@
 并检验这种评估与真实仿真器里的结果是否一致。平台之上提供大模型应用层（模型网关、带权限与结果校验的 Agent、
 自动化 AI 评测以及领域小模型的 LoRA 微调与量化部署），设计见架构文档第 16 节。
 
-当前进度见 [docs/PROGRESS.md](docs/PROGRESS.md)：数据管线、策略库与大模型应用层（A1–A3）已完成，下一步为 M5a 服务、M3 神经仿真器与 M4 一致性分析。
+当前进度见 [docs/PROGRESS.md](docs/PROGRESS.md)：数据管线、策略库、大模型应用层（A1–A3）与在线服务（M5a）已完成，下一步为 M3 神经仿真器与 M4 一致性分析。
 需求、架构与实验计划见 [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)、[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、[docs/PLAN.md](docs/PLAN.md)。
 
 ## 快速开始
@@ -72,6 +72,16 @@ uv sync --extra tune                                                       # 安
 uv run roboarena tune corpus $C                                            # 构建防泄漏微调语料
 uv run roboarena tune train --corpus workspace/corpora/toolcall $C         # LoRA 微调 Qwen2.5-1.5B-Instruct
 uv run roboarena tune export --run <运行编号> $C                            # 合并并导出 F16 / Q4_K_M 到 Ollama
+```
+
+在线服务、令牌管理与延迟基准（M5a）：
+
+```bash
+C="--config configs/local.toml"
+uv run roboarena token create --name ops --role write $C                   # 签发可写令牌（明文只显示一次）
+uv run roboarena token list $C                                             # 查看已签发令牌
+uv run roboarena serve --host 127.0.0.1 --port 8000 --auth on $C           # 启动服务（/docs、/metrics、/api/*、/ws/teleop）
+uv run roboarena bench --steps 100 --warmup 10 $C                          # 测量仿真步进与 PNG 编码延迟分布
 ```
 
 训练中断后可以续训：`uv run roboarena train policy --resume <运行编号>`；`train zoo` 重新运行会跳过已有的策略。

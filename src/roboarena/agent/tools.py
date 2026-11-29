@@ -30,8 +30,8 @@ Access = Literal["read", "write", "confirm"]
 ACCESS_ZH = {"read": "只读", "write": "可写", "confirm": "需确认"}
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]*")
-# 这几段配置不能经由工具修改：工作区的位置、模型服务的地址、当前任务
-LOCKED_SECTIONS = ("workspace", "llm", "task")
+# 这几段配置不能经由工具修改：工作区的位置、模型服务的地址、当前任务、服务鉴权设置
+LOCKED_SECTIONS = ("workspace", "llm", "task", "serve")
 MAX_LISTED_RUNS = 50
 
 
@@ -356,12 +356,12 @@ def _dataset_info(ctx: ToolContext, args: DatasetArgs) -> dict[str, Any]:
 
 
 def _describe_config(ctx: ToolContext, args: DescribeConfigArgs) -> dict[str, Any]:
-    if args.section.split(".")[0] == "llm":
-        raise ToolError("llm 段（模型服务的接入方式）不在工具里展示")
+    if args.section.split(".")[0] in ("llm", "serve"):
+        raise ToolError(f"{args.section.split('.')[0]} 段不在工具里展示")
     current = ctx.cfg.to_dict()
     items = []
     for item in describe_config(args.section):
-        if item["key"].split(".")[0] in ("llm", "workspace"):
+        if item["key"].split(".")[0] in ("llm", "workspace", "serve"):
             continue
         value: Any = current
         for part in item["key"].split("."):

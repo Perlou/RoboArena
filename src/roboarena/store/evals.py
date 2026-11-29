@@ -43,6 +43,16 @@ def save_episodes(ws: Workspace, eval_id: int, episodes: Iterable[EpisodeRow]) -
         ws.db.execute("UPDATE evals SET status = 'done' WHERE id = ?", (eval_id,))
 
 
+def get_eval(ws: Workspace, eval_id: int) -> sqlite3.Row | None:
+    """按评测编号查询一次评测的元信息（带策略名与评测集名）。"""
+    return ws.db.execute(
+        "SELECT e.*, a.name AS policy, a.task AS task, s.name AS suite"
+        " FROM evals e JOIN artifacts a ON a.id = e.policy_id JOIN suites s ON s.id = e.suite_id"
+        " WHERE e.id = ?",
+        (eval_id,),
+    ).fetchone()
+
+
 def episodes_of(ws: Workspace, eval_id: int) -> list[sqlite3.Row]:
     return ws.db.execute(
         "SELECT * FROM episodes WHERE eval_id = ? ORDER BY init_index", (eval_id,)

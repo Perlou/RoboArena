@@ -85,6 +85,7 @@ def evaluate_in_batches(
     n_exec: int,
     batch: int,
     make_rng: Callable[[int], np.random.Generator],
+    on_progress: Callable[[float], None] | None = None,
 ) -> list[EpisodeResult]:
     """把初始状态切成每批 batch 个依次评测。make_rng(起始下标) 给每一批一个独立的发生器。
 
@@ -93,9 +94,12 @@ def evaluate_in_batches(
     sim = make_sim()
     try:
         results: list[EpisodeResult] = []
+        total = max(len(inits), 1)
         for start in range(0, len(inits), batch):
             part = inits[start : start + batch]
             results += evaluate(policy, sim, part, max_steps=max_steps, n_exec=n_exec, rng=make_rng(start))
+            if on_progress is not None:
+                on_progress(min(1.0, len(results) / total))
         return results
     finally:
         sim.close()

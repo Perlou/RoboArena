@@ -55,3 +55,12 @@ def has_suite(ws: Workspace, task: str, name: str) -> bool:
     return (
         ws.db.execute("SELECT 1 FROM suites WHERE task = ? AND name = ?", (task, name)).fetchone() is not None
     )
+
+
+def list_suites(ws: Workspace, task: str | None = None) -> list[dict[str, Any]]:
+    """列出已登记的评测集元信息（不读取初始状态文件正文）。"""
+    rows = ws.db.execute(
+        "SELECT id, task, name, fingerprint, n_inits FROM suites WHERE (?1 IS NULL OR task = ?1) ORDER BY id",
+        (task,),
+    ).fetchall()
+    return [dict(r) for r in rows]

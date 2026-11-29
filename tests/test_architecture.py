@@ -24,7 +24,7 @@ RANK = {
     "aieval": 9,
     "tune": 10,
     "serve": 11,
-    "cli": 11,
+    "cli": 12,  # 命令行入口可调用 serve（roboarena serve / bench），反之不行
 }
 # 层级允许、但另有规定不许的导入
 FORBIDDEN = {("policies", "worldmodel")}
@@ -33,6 +33,8 @@ ONLY = {"llm": {"core", "config"}}
 # 第三方库只许出现在指定位置
 THIRD_PARTY = {
     "fastapi": "serve/",
+    "uvicorn": "serve/",
+    "prometheus_client": "serve/",
     "gym_pusht": "tasks/pusht/",
     "gymnasium": "tasks/pusht/",
     "httpx": "llm/",
