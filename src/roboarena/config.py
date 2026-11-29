@@ -165,6 +165,34 @@ class AgentConfig:
 
 
 @dataclass
+class TuneConfig:
+    """领域小模型（A3）：微调语料、LoRA 训练、合并量化与导出部署。"""
+
+    corpus: str = "toolcall"  # 语料名称，存放在 workspace/corpora/<名称>/
+    base_model: str = "Qwen/Qwen2.5-1.5B-Instruct"  # 基座模型的 Hugging Face 标识或本地目录
+    teacher: str = "qwen7b"  # 改写指令用的教师模型（[llm.models] 里的名称）；空表示不做改写
+    per_template: int = 8  # 每条训练模板抽取的槽位组合数
+    paraphrases: int = 2  # 每条种子指令由教师模型改写的条数；0 表示不改写
+    val_frac: float = 0.1  # 语料验证集占比（按组切分）
+    fewshot_k: int = 6  # C3 少样本提示的示例条数（从语料训练部分确定性抽取）
+    lora_r: int = 16  # LoRA 秩
+    lora_alpha: int = 32  # LoRA 缩放系数
+    lora_dropout: float = 0.05  # LoRA dropout
+    max_seq_len: int = 2048  # 单条样本 token 上限
+    steps: int = 240  # 优化器更新步数
+    batch: int = 1  # 单次前向的样本数
+    grad_accum: int = 8  # 梯度累积步数（有效批大小 = batch × grad_accum）
+    lr: float = 2e-4  # 最大学习率
+    weight_decay: float = 0.01  # 权重衰减
+    warmup: int = 24  # 学习率线性升温步数
+    log_every: int = 10  # 每隔多少步记录一次训练损失
+    eval_every: int = 40  # 每隔多少步在验证集上算一次损失
+    val_samples: int = 32  # 每次验证评估的样本数
+    export_name: str = "roboarena-1.5b"  # 导入本机推理服务时的模型名称前缀
+    quantize: str = "q4_K_M"  # 量化档位（如 q4_K_M）
+
+
+@dataclass
 class Config:
     seed: int = 0
     workspace: WorkspaceConfig = field(default_factory=WorkspaceConfig)
@@ -177,6 +205,7 @@ class Config:
     eval: EvalConfig = field(default_factory=EvalConfig)
     llm: LLMConfig = field(default_factory=LLMConfig)
     agent: AgentConfig = field(default_factory=AgentConfig)
+    tune: TuneConfig = field(default_factory=TuneConfig)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -240,6 +269,14 @@ def _validate(cfg: Config) -> None:
     for key, value in asdict(cfg.agent).items():
         if not isinstance(value, bool) and value <= 0:
             raise ConfigError(f"配置项 agent.{key} 应大于 0：{value}")
+    tune = cfg.tune
+    for key in ("per_template", "lora_r", "lora_alpha", "max_seq_len", "steps", "batch", "grad_accum"):
+        if getattr(tune, key) <= 0:
+            raise ConfigError(f"配置项 tune.{key} 应大于 0：{getattr(tune, key)}")
+    if tune.paraphrases < 0 or tune.fewshot_k < 0 or tune.warmup < 0:
+        raise ConfigError("配置项 tune.paraphrases / fewshot_k / warmup 不能是负数")
+    if not 0.0 <= tune.val_frac < 1.0:
+        raise ConfigError(f"配置项 tune.val_frac 应在 [0, 1) 内：{tune.val_frac}")
     llm = cfg.llm
     for key, name in (("default", llm.default), ("fallback", llm.fallback)):
         if name and name not in llm.models:

@@ -57,10 +57,14 @@ def _numbers(text: str, *, skip_names: bool = False) -> list[Mention]:
             continue
         frac, exp = m.group("frac") or "", int(m.group("exp") or 0)
         digits = m.group("int").replace(",", "")
-        value = float(f"{digits}.{frac or '0'}e{exp}")
-        found.append(
-            Mention(m.group(0).strip(), value, 10.0 ** (exp - len(frac)), m.group("percent") is not None)
-        )
+        try:
+            value = float(f"{digits}.{frac or '0'}e{exp}")
+            unit = 10.0 ** (exp - len(frac))
+        except OverflowError:
+            continue
+        if not math.isfinite(value) or not math.isfinite(unit):
+            continue
+        found.append(Mention(m.group(0).strip(), value, unit, m.group("percent") is not None))
     return found
 
 

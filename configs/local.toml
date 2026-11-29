@@ -20,3 +20,38 @@ exec_noise = [0.02, 0.05, 0.1]
 n_inits = 50
 batch = 16
 n_exec = 4
+
+[tune]
+steps = 120
+warmup = 12
+eval_every = 30
+
+[llm.models.qwen15b]
+backend = "ollama"
+base_url = "http://127.0.0.1:11434"
+model = "qwen2.5-1.5b-base:f16"
+num_ctx = 8192
+
+[llm.models.qwen15b-lora-f16]
+backend = "ollama"
+base_url = "http://127.0.0.1:11434"
+model = "roboarena-1.5b:f16"
+num_ctx = 8192
+
+[llm.models.qwen15b-lora-q4]
+backend = "ollama"
+base_url = "http://127.0.0.1:11434"
+model = "roboarena-1.5b:q4-k-m"
+num_ctx = 8192
+
+[llm.models.qwen15b-lora-r2-f16]
+backend = "ollama"
+base_url = "http://127.0.0.1:11434"
+model = "roboarena-1.5b-r2:f16"
+num_ctx = 8192
+
+[llm.models.qwen15b-lora-r2-q4]
+backend = "ollama"
+base_url = "http://127.0.0.1:11434"
+model = "roboarena-1.5b-r2:q4-k-m"
+num_ctx = 8192

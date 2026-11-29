@@ -33,6 +33,9 @@ from roboarena.policies.zoo import build_zoo
 from roboarena.store.registry import delete_artifact, list_artifacts, register_artifact
 from roboarena.store.workspace import Workspace
 from roboarena.tasks import get_task, list_tasks
+from roboarena.tune.corpus import build_corpus, fewshot_examples, load_corpus
+from roboarena.tune.export import export_lora
+from roboarena.tune.train import train_lora
 
 # 还没实现的命令 → 计划在哪个里程碑完成
 PLANNED = {
@@ -351,6 +354,8 @@ def cmd_aieval_run(cfg: Config, args: argparse.Namespace) -> int:
     if args.suite == TASK:
         if args.bucket:
             raise RoboArenaError("task 套件不分桶，不能指定 --bucket")
+        if args.fewshot_corpus:
+            raise RoboArenaError("task 套件不支持 --fewshot-corpus")
         tcases = task_cases()
         if args.limit:
             tcases = tcases[:: max(1, len(tcases) // args.limit)][: args.limit]
@@ -373,10 +378,16 @@ def cmd_aieval_run(cfg: Config, args: argparse.Namespace) -> int:
     if args.limit:
         cases = cases[:: max(1, len(cases) // args.limit)][: args.limit]  # 等间隔抽，各个族都抽到
     with Workspace(cfg.workspace.root) as ws:
+        examples = ()
+        if args.fewshot_corpus:
+            k = args.fewshot_k if args.fewshot_k is not None else cfg.tune.fewshot_k
+            examples = tuple(fewshot_examples(load_corpus(ws, args.fewshot_corpus), k, seed=cfg.seed))
         gateway = make_gateway(cfg, ws)
         for model in models:
             for seed in args.seeds:
-                out = run_toolcall(ws, cfg, gateway, model, cases, seed=seed, force=args.force)
+                out = run_toolcall(
+                    ws, cfg, gateway, model, cases, seed=seed, examples=examples, force=args.force
+                )
                 note = "（库里已有结果，未重跑）" if out.skipped else ""
                 print(
                     f"{out.model} 种子 {out.seed}：合法 {out.valid}/{out.n}，完全匹配 {out.matched}/{out.n}{note}",
@@ -388,6 +399,53 @@ def cmd_aieval_run(cfg: Config, args: argparse.Namespace) -> int:
 def cmd_aieval_report(cfg: Config, args: argparse.Namespace) -> int:
     with Workspace(cfg.workspace.root) as ws:
         print(render_ai_report(ws, args.suite), end="")
+    return 0
+
+
+def cmd_tune_corpus(cfg: Config, args: argparse.Namespace) -> int:
+    with Workspace(cfg.workspace.root) as ws:
+        gateway = make_gateway(cfg, ws) if cfg.tune.teacher and cfg.tune.paraphrases > 0 else None
+        corpus = build_corpus(ws, cfg, gateway, force=args.force)
+    m = corpus.manifest
+    ps = m["paraphrase_stats"]
+    print(
+        f"已生成微调语料 {m['name']}：{m['n_samples']} 条（训练 {len(m['splits']['train'])} / "
+        f"验证 {len(m['splits']['val'])}），指纹 {m['fingerprint'][:12]}"
+    )
+    print(f"改写校验：尝试 {ps['attempted']}，保留 {ps['kept']}，拒绝 {ps['rejected']}")
+    print(f"报告：{corpus.dir / 'REPORT.md'}")
+    return 0
+
+
+def cmd_tune_train(cfg: Config, args: argparse.Namespace) -> int:
+    with Workspace(cfg.workspace.root) as ws:
+        out = train_lora(ws, cfg, corpus_name=args.corpus, base_model_id=args.base_model)
+    print(
+        f"LoRA 微调完成（运行 {out.run_id}）：{out.steps} 步，"
+        f"训练损失 {out.final_train_loss:.4f}，验证损失 {out.final_val_loss:.4f}，耗时 {out.elapsed_s:.1f} 秒"
+    )
+    print(f"适配器目录：{out.adapter_dir}")
+    return 0
+
+
+def cmd_tune_export(cfg: Config, args: argparse.Namespace) -> int:
+    with Workspace(cfg.workspace.root) as ws:
+        out = export_lora(
+            ws,
+            cfg,
+            args.run,
+            name=args.name,
+            quantize=args.quantize,
+            register_ollama=not args.skip_ollama,
+            force=args.force,
+        )
+    mb = out.merged_bytes / (1024 * 1024)
+    print(f"已合并权重到 {out.merged_dir}（{mb:.1f} MB，摘要 {out.safetensors_sha256[:12]}）")
+    if out.ollama_sizes:
+        for tag, size in out.ollama_sizes.items():
+            print(f"已导入 Ollama：{tag}（{size}）")
+    print("\n可加入配置的 [llm.models]：\n")
+    print(out.config_snippet, end="")
     return 0
 
 
@@ -486,9 +544,26 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--limit", type=int, default=0, help="只跑这么多条（等间隔抽），试跑用；用例集的指纹会不同"
     )
+    p.add_argument("--fewshot-corpus", metavar="语料名", help="从该语料训练部分抽取少样本示例（仅 toolcall）")
+    p.add_argument("--fewshot-k", type=int, default=None, help="少样本示例条数；省略时用 tune.fewshot_k")
     p.add_argument("--force", action="store_true", help="已有结果时删掉重跑")
     p = leaf(ai, "report", "由结果库生成对比报告（Markdown）", cmd_aieval_report)
     p.add_argument("--suite", default=TOOLCALL, choices=AI_SUITES)
+
+    tune = group("tune", "领域小模型（A3）：语料、LoRA 微调、导出部署")
+    p = leaf(tune, "corpus", "生成微调语料、做槽位与防泄漏校验并切分", cmd_tune_corpus)
+    p.add_argument("--force", action="store_true", help="语料已存在时删掉重建")
+    p = leaf(tune, "train", "在语料上做 LoRA 微调，仅对助手输出计损失", cmd_tune_train)
+    p.add_argument("--corpus", metavar="语料名", help="省略时用 tune.corpus")
+    p.add_argument("--base-model", metavar="标识或路径", help="省略时用 tune.base_model")
+    p = leaf(tune, "export", "合并适配器、量化并导入本机 Ollama 推理服务", cmd_tune_export)
+    p.add_argument("--run", required=True, metavar="运行编号", help="tune train 的运行编号")
+    p.add_argument("--name", metavar="模型前缀", help="导入 Ollama 时的名称前缀；省略时用 tune.export_name")
+    p.add_argument("--quantize", metavar="档位", help="量化档位（如 q4_K_M）；省略时用 tune.quantize")
+    p.add_argument(
+        "--skip-ollama", action="store_true", help="只合并权重与生成 Modelfile，不调用 ollama create"
+    )
+    p.add_argument("--force", action="store_true", help="重新合并权重")
 
     p = leaf(group("runs", "运行记录"), "list", "最近的运行", cmd_runs_list)
     p.add_argument("--limit", type=int, default=20)

@@ -230,3 +230,34 @@ def test_aieval_task_suite_cli_flow(run, scripted, fixture_root, monkeypatch):
 
     code, out, _ = run("aieval", "report", "--suite", "task")
     assert code == 0 and "# AI 评测报告：task" in out and "任务完成率" in out
+
+
+def test_tune_corpus_and_fewshot_aieval_cli(run, scripted):
+    code, out, _ = run(
+        "tune",
+        "corpus",
+        "--set",
+        'tune.corpus="cli_unit"',
+        "--set",
+        "tune.per_template=1",
+        "--set",
+        "tune.paraphrases=0",
+        "--set",
+        'tune.teacher=""',
+    )
+    assert code == 0 and "已生成微调语料 cli_unit" in out
+
+    scripted(qwen7b=[ToolCall("c1", "list_policies", {})] * 2)
+    code, out, _ = run(
+        "aieval",
+        "run",
+        "--seeds",
+        "0",
+        "--limit",
+        "2",
+        "--fewshot-corpus",
+        "cli_unit",
+        "--fewshot-k",
+        "2",
+    )
+    assert code == 0 and "qwen7b 种子 0：合法 2/2" in out

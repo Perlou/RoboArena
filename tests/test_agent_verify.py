@@ -151,6 +151,9 @@ def test_hex_like_identifiers_are_not_read_as_scientific_notation():
     run_id = "20261127-140257-eval-3e8a1f02"
     assert _unsupported(f"运行 {run_id} 已完成。", f'{{"id": "{run_id}"}}') == []
     assert all(m.value < 1e9 for m in mentions(f"运行 {run_id}"))
+    # 尾缀里 e 后面全是数字时（如 7e8391）不能触发 OverflowError
+    overflow_id = "20261128-215118-train_policy-7e8391"
+    assert _unsupported(f"运行 {overflow_id} 已完成。", f'{{"id": "{overflow_id}"}}') == []
 
 
 def test_a_comma_list_is_not_one_big_number():

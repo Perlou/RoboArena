@@ -17,6 +17,13 @@ dependencies = [
     "httpx>=0.29.0",
 ]
 
+[project.optional-dependencies]
+# 领域小模型的 LoRA 微调（A3）；核心安装不带，只在 tune/ 的函数内导入
+tune = [
+    "transformers>=4.46",
+    "peft>=0.13",
+]
+
 [project.scripts]
 roboarena = "roboarena.cli:main"
 

@@ -416,8 +416,8 @@ n_exec = …
 ```
 
 用标准库 `tomllib` 读取。未知的键直接报错，避免拼错的配置项被悄悄忽略。
-已实现的配置段：`workspace`、`task`、`data`、`rollouts`、`policy`、`diffusion`、`zoo`、`eval`；`worldmodel` 在 M3 加入，
-应用层的 `llm`、`agent`、`aieval`、`tune` 见第 16 节。
+已实现的配置段：`workspace`、`task`、`data`、`rollouts`、`policy`、`diffusion`、`zoo`、`eval`、`llm`、`agent`、`tune`；`worldmodel` 在 M3 加入，
+应用层的 `llm`、`agent`、`tune` 见第 16 节。
 环境变量 `ROBOARENA_QUICK=1` 等价于选用 `quick.toml`。
 
 ## 8. 命令行
@@ -451,9 +451,8 @@ roboarena tune corpus|train|export    生成微调语料；LoRA 微调；合并�
 roboarena pipeline              按配置依次执行机器人一侧的全部离线步骤（不含应用层）
 ```
 
-已实现到 `eval leaderboard` 为止，加上 `aieval run|report`（A1，目前只有 `toolcall` 套件）；`train worldmodel` 与 `eval run --sim <世界模型>` 属于 M3，
-`llm list|ping`、`agent tools`、`chat` 属于 A2；其余命令随各里程碑加入，见 PROGRESS。
-`aieval run` 的参数：`--model 名称…`（省略时用 `llm.default`）、`--seeds`（默认 0 1 2）、`--bucket`、`--limit`（试跑用，用例集的指纹会不同）、`--force`。
+已实现到 `eval leaderboard` 为止，加上应用层的 `llm list|ping`、`agent tools`、`chat`、`aieval run|report`（`toolcall` 与 `task` 两套）与 `tune corpus|train|export`；`train worldmodel` 与 `eval run --sim <世界模型>` 属于 M3；其余命令随各里程碑加入，见 PROGRESS。
+`aieval run` 的参数：`--suite toolcall|task`、`--model 名称…`（省略时用 `llm.default`）、`--seeds`（默认 0 1 2）、`--bucket`（仅 `toolcall`）、`--fewshot-corpus` / `--fewshot-k`（仅 `toolcall`，C3 少样本）、`--limit`（试跑用，用例集的指纹会不同）、`--force`。
 每个子命令都接受 `--config` 和若干 `--set 键=值` 覆盖。`pipeline` 是幂等的：已完成且输入指纹未变的步骤会跳过。
 
 ## 9. 服务
@@ -643,7 +642,7 @@ PushT 的全流程冒烟在本机手动跑。
 | 开发：`pytest`、`ruff`、`pyright` | 测试与检查 |
 | 前端：`react`、`react-router`、`vite`、`typescript`、`vitest`、`openapi-typescript` | 页面、构建、测试、接口类型生成 |
 
-上表里已经装上的是前五行（`httpx` 在 A1 加入）与开发依赖，其余在用到它的里程碑加入，版本按当时的稳定版确定并写进锁文件。
+上表里已经装上的是前六行（`httpx` 在 A1 加入；`transformers`、`peft` 在 A3 加入可选依赖组 `tune`）与开发依赖，其余在用到它的里程碑加入，版本按当时的稳定版确定并写进锁文件。
 
 `gym-pusht` 声明依赖 `pygame` 与带界面的 `opencv-python`。沿用课程仓库已验证的做法：
 在 `[tool.uv] override-dependencies` 里把这两个排除，改用 `pygame-ce` 与 headless 版 OpenCV。
@@ -671,7 +670,7 @@ PushT 的全流程冒烟在本机手动跑。
 | 配置 | dataclass + TOML | Hydra、OmegaConf | 标准库即可；未知键报错这一条自己写更可控 |
 | 包结构 | 可安装的 `src/` 布局 | 课程仓库式的脚本目录 | 独立软件，测试与服务需要正常导入 |
 | 应用层放在哪 | 同一个仓库、同一个包里的四个子包 | 另开仓库，通过 HTTP 把平台当工具后端 | 工具直接包装已有的函数，不必先做完服务；评测方法与运行记录可以共用。边界靠依赖方向的测试守住 |
-| 模型接入 | 自己写一层薄的网关，只认 OpenAI 兼容接口 | 直接用某个 Agent 框架 | 需要的只有对话与工具调用；自己写才能把每次调用记进运行记录、控制缓存与重试，评测也才说得清每个数字是怎么来的 |
+| 模型接入 | 自己写一层薄的网关，支持 OpenAI 兼容接口与 Ollama 原样补全（`chatml.py` 自渲染解析） | 直接用某个 Agent 框架 | 需要的只有对话与工具调用；自己写才能把每次调用记进运行记录、控制缓存与重试，且通过原样补全保证所有本机模型看到逐字相同的工具描述（A1 实测 Ollama 的 OpenAI 接口会把 `qwen2.5:7b` 的工具描述渲染坏） |
 | Agent 的形态 | 单个 Agent 的「调用工具 → 看结果」循环 | 多 Agent 协作、图式工作流 | 平台的操作只有十来个，一个循环够用；多 Agent 会让失败难以归因 |
 | 需确认的操作 | 由代码按工具的权限档把关 | 在提示词里要求模型先问 | 提示词不是安全边界 |
 | 幻觉的判定 | 回答里的数字必须出自工具输出，程序检查 | 让另一个模型当裁判 | 可重复、无成本、判定本身可以写测试；代价是只管数字，不管文字性的错误（如实写明） |
@@ -754,6 +753,7 @@ class Completion:
     tokens_out: int
     latency_ms: float
     cached: bool
+    finish_reason: str = "stop"  # stop / length / aborted
 
 
 class ChatModel(Protocol):
@@ -770,7 +770,8 @@ class ChatModel(Protocol):
     ) -> Completion: ...
 ```
 
-接口有两个使用者，所以现在就建：`openai_compat`（走 OpenAI 兼容的 HTTP 接口，Ollama、vLLM、SGLang、llama.cpp 的服务都提供）
+接口有三个使用者：`openai_compat`（走 OpenAI 兼容的 HTTP 接口，供外部云端或其他 OpenAI 兼容服务用）、
+`ollama_raw`（走 Ollama `/api/generate` 原样补全 `raw=true`，由 `llm/chatml.py` 统一渲染 ChatML + `<tool_call>` 提示并解析输出），
 和 `scripted`（按预先写好的脚本作答，测试用，也用来给 AI 评测算「预先知道的得分」）。
 
 `Gateway` 在适配器外面包一层，Agent 与评测只和它打交道：
@@ -801,22 +802,20 @@ retries = 2
 cache = true
 
 [llm.models.qwen7b]
-backend = "openai"
-base_url = "http://127.0.0.1:11434/v1"
+backend = "ollama"          # ollama（项目自渲染/解析）或 openai（服务端渲染/解析）
+base_url = "http://127.0.0.1:11434"
 model = "qwen2.5:7b"
+assistant_prefix = ""       # 带思考的模型写 "<think>\n"
+num_ctx = 8192              # 显式指定上下文窗口，避免服务端默认 4096 截断多轮历史
 api_key_env = ""            # 密钥所在的环境变量名；本机服务不需要
 price_in = 0.0              # 每百万 token 的价格
 price_out = 0.0
 ```
 
-**渲染与解析目前交给推理服务**：适配器把工具放在请求的 `tools` 字段里，由服务端按各模型自己的模板渲染成提示、再把输出解析成工具调用。
-A1 的实测发现这样做不到「所有配置用同一套提示渲染与输出解析」（PLAN 1.3）：Ollama 0.17.5 给 `qwen2.5:7b` 渲染出来的工具描述不是 JSON，
-给 `qwen3.5:0.8b` 的是；参数形状不对的调用会被服务端整个吞掉。详情与待定的三种做法见 PROGRESS 的 A1 明细。
-另外两条实测到的事实：Ollama 的 `/v1/completions` 会套对话模板，不是原样补全（原样补全要用它自己的 `/api/generate` 加 `raw`）；
-`Completion` 现在不带结束原因，输出被上限截断或被服务端中止的回应要回头查服务日志才分得清。
+**本机模型统一走项目自渲染与解析（`llm/chatml.py` + `llm/ollama_raw.py`）**：A1 实测发现 Ollama 0.17.5 的 OpenAI 接口会把 `qwen2.5:7b` 的工具描述渲染成非 JSON 的 Go 结构体打印，并吞掉参数形状不合法的调用；而且它的 `/v1/completions` 仍会套对话模板。因此本机默认模型改为 `backend = "ollama"`，走 `/api/generate`（`raw = true`），所有模型看到逐字相同的工具描述、按同一套规则解析，并与 A3 的 LoRA 微调格式完全对齐。`Completion.finish_reason` 记录 `stop` / `length` / `aborted`，AI 评测报告直接统计截断与中止次数。
 
 `[llm.models.<名称>]` 是「名称 → 表」的结构：已有的名称只改提到的字段，新名称先按默认值建一项；名称只能由字母、数字、下划线、连字符组成。
-默认配了两个本机模型：`qwen7b`（`qwen2.5:7b`）与 `qwen08b`（`qwen3.5:0.8b`）。加载配置时检查 `default`、`fallback` 指的名称确实定义过。
+默认配了两个本机模型：`qwen7b`（`qwen2.5:7b`）与 `qwen08b`（`qwen3.5:0.8b`，`assistant_prefix = "<think>\n"`），均设 `num_ctx = 8192`。加载配置时检查 `default`、`fallback` 指的名称确实定义过。
 
 ### 16.3 Agent（`agent/`）
 

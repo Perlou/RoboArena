@@ -24,7 +24,7 @@ from roboarena.aieval.tasks import TaskCase, check_task, snapshot, task_fingerpr
 from roboarena.config import Config
 from roboarena.core.hashing import canonical_json, sha256_text
 from roboarena.core.log import get_logger
-from roboarena.llm.api import Message, ToolSpec
+from roboarena.llm.api import Message, ToolCall, ToolSpec
 from roboarena.llm.gateway import Gateway, read_calls
 from roboarena.store import aievals as store
 from roboarena.store.runs import start_run
@@ -71,23 +71,27 @@ class TaskEvalOutcome:
 
 
 def setup_id(
-    name: str, system: str, tools: Sequence[ToolSpec], model_id: str, max_tokens: int = MAX_TOKENS
+    name: str,
+    system: str,
+    tools: Sequence[ToolSpec],
+    model_id: str,
+    max_tokens: int = MAX_TOKENS,
+    examples: Sequence[tuple[str, ToolCall]] = (),
 ) -> str:
-    """配置的标识：名称加上系统提示、工具描述、输出上限、模型身份的摘要。
+    """配置的标识：名称加上系统提示、工具描述、输出上限、模型身份（及少样本示例）的摘要。
 
     这些一变就是另一种配置，不会和旧结果混在一起。模型身份（后端、服务地址、模型标识、助手开头）算进来，
     是因为配置里同一个名称可以改指别的后端或别的服务：提示由谁渲染变了，结果就不能当成同一次评测。
     """
-    digest = sha256_text(
-        canonical_json(
-            {
-                "system": system,
-                "tools": [asdict(t) for t in tools],
-                "max_tokens": max_tokens,
-                "model": model_id,
-            }
-        )
-    )
+    payload: dict[str, Any] = {
+        "system": system,
+        "tools": [asdict(t) for t in tools],
+        "max_tokens": max_tokens,
+        "model": model_id,
+    }
+    if examples:
+        payload["examples"] = [{"user": u, "call": asdict(c)} for u, c in examples]
+    digest = sha256_text(canonical_json(payload))
     return f"{name}-{digest[:8]}"
 
 
@@ -120,18 +124,23 @@ def run_toolcall(
     cases: Sequence[Case],
     *,
     seed: int = 0,
-    setup: str = "zeroshot",
+    setup: str = "",
+    examples: Sequence[tuple[str, ToolCall]] = (),
     force: bool = False,
 ) -> AiEvalOutcome:
     """在 toolcall 用例上评测一个模型。temperature 固定为 0，种子写进请求。
 
+    examples 非空时作为少样本提示的对话示例放在系统提示与当前指令之间（用于 A3 的 C3 配置）。
     gateway 不应配置备用模型：降级之后记下来的就不是这个模型的回答了。
     """
     if gateway.cfg.fallback:
         raise ValueError("评测用的网关不能配置备用模型")
     specs = tool_specs()
     backend = gateway.cfg.models[model].backend if model in gateway.cfg.models else "?"
-    setup_name = setup_id(f"{setup}/{backend}", SYSTEM_PROMPT, specs, gateway.model_id(model))
+    label = setup or (f"fewshot{len(examples)}" if examples else "zeroshot")
+    setup_name = setup_id(
+        f"{label}/{backend}", SYSTEM_PROMPT, specs, gateway.model_id(model), examples=examples
+    )
     key = (suite_fingerprint(cases), model, setup_name, seed)
     if (existing := store.find_ai_eval(ws, key)) is not None:
         if existing["status"] == "done" and not force:
@@ -141,8 +150,20 @@ def run_toolcall(
             return AiEvalOutcome(existing["id"], model, seed, len(old), valid, matched, True)
         store.delete_ai_eval(ws, existing["id"])  # 上次没跑完，或要求重跑
 
+    prefix: list[Message] = [Message("system", SYSTEM_PROMPT)]
+    for ex_user, ex_call in examples:
+        prefix.append(Message("user", ex_user))
+        prefix.append(Message("assistant", "", tool_calls=(ex_call,)))
+
     with start_run(ws, "aieval", config=cfg.to_dict(), config_toml=cfg.to_toml(), seed=seed) as run:
-        run.update_meta(suite=TOOLCALL, suite_fp=key[0], model=model, setup=key[2], n_cases=len(cases))
+        run.update_meta(
+            suite=TOOLCALL,
+            suite_fp=key[0],
+            model=model,
+            setup=key[2],
+            n_cases=len(cases),
+            n_examples=len(examples),
+        )
         previous = gateway.calls_path
         gateway.calls_path = run.dir / "llm_calls.jsonl"
         eval_id = store.create_ai_eval(ws, TOOLCALL, key, run.id)
@@ -151,7 +172,7 @@ def run_toolcall(
         try:
             with open(run.dir / "cases.jsonl", "w", encoding="utf-8") as transcript:
                 for case in cases:
-                    messages = [Message("system", SYSTEM_PROMPT), Message("user", case.turns[0])]
+                    messages = [*prefix, Message("user", case.turns[0])]
                     done = gateway.complete(
                         messages, specs, model=model, temperature=0.0, max_tokens=MAX_TOKENS, seed=seed
                     )
