@@ -17,6 +17,7 @@ from roboarena.eval import service
 from roboarena.store.registry import checkpoint_path, delete_artifact, get_artifact, register_artifact
 from roboarena.store.runs import read_metrics
 from roboarena.store.workspace import Workspace
+from roboarena.tasks import get_task
 from roboarena.tasks.api import TaskSpec
 from roboarena.worldmodel import build_worldmodel, list_worldmodel_backends
 from roboarena.worldmodel.latent import LatentWorldModel
@@ -30,7 +31,8 @@ def _quick_cfg(tmp_path: Path, *extra: str):
 
 
 def test_worldmodel_registry_lists_latent():
-    assert "latent" in list_worldmodel_backends()
+    backends = list_worldmodel_backends()
+    assert "latent" in backends and "diffusion" in backends
     with pytest.raises(NotFoundError, match="世界模型后端"):
         build_worldmodel(
             "nope",
@@ -51,6 +53,7 @@ def test_cyclic_angle_readout_wraps_into_principal_range():
         label_fields={"pose": 3},
         angle_fields={"pose": (2,)},
     )
+    torch.manual_seed(0)
     model = LatentWorldModel(
         spec,
         context_frames=2,
@@ -62,7 +65,6 @@ def test_cyclic_angle_readout_wraps_into_principal_range():
         readout_hidden=16,
     )
     opt = torch.optim.AdamW(model.parameters(), lr=3e-3)
-    torch.manual_seed(0)
     z = torch.randn(4, 8, 4, 4)
     # 故意喂入超出 (-π, π] 的累计转角（如 -10.5 与 +7.1）；线性目标在标准化尺度 O(1)
     raw_angles = torch.tensor([-10.5, -4.0, 0.5, 7.1], dtype=torch.float32)
@@ -233,3 +235,57 @@ def test_cli_train_worldmodel_eval_bench_and_delete(tmp_path, capsys):
         register_artifact(ws, task="pusht", name="wm-pusht", kind="worldmodel", backend="latent", params={})
         with pytest.raises(Exception, match="属于任务 pusht"):
             service.run_eval(ws, cfg, "seek", sim="wm-pusht")
+
+
+def test_diffusion_worldmodel_training_with_noise_success_head_and_cpu_resume(tmp_path):
+    """FR-W5 + v0.4：diffusion 后端支持隐状态噪声注入、独立成功判定头、CPU 逐位续训与无缝评测。"""
+    common = [
+        'worldmodel.backend="diffusion"',
+        "worldmodel.diffusion_steps=8",
+        "worldmodel.sample_steps=3",
+        "worldmodel.latent_noise_std=0.05",
+        "worldmodel.use_success_head=true",
+        "worldmodel.steps=12",
+        "worldmodel.eval_every=6",
+        "worldmodel.log_every=6",
+    ]
+    cfg_a = load_config(QUICK, [f'workspace.root="{tmp_path / "ws_da"}"', *common])
+    cfg_b = load_config(QUICK, [f'workspace.root="{tmp_path / "ws_db"}"', *common])
+
+    with Workspace(cfg_a.workspace.root) as wsa:
+        build_dataset(wsa, cfg_a)
+        art_a = train_worldmodel(wsa, cfg_a, "wm-diff-toy")
+        assert art_a.backend == "diffusion" and art_a.params["use_success_head"] is True
+        assert art_a.run_id is not None
+        report = json.loads(
+            (wsa.root / "runs" / art_a.run_id / "val_report.json").read_text(encoding="utf-8")
+        )
+        assert report["readout"]["success_source"] == "success_head"
+        state_a = torch.load(checkpoint_path(wsa, art_a), map_location="cpu", weights_only=True)
+
+        # 验证 NeuralSim 与共享评测器可直接加载 diffusion 产物
+        loaded = build_worldmodel(
+            art_a.backend, get_task("toy").spec, art_a.params, checkpoint_path(wsa, art_a)
+        )
+        out = loaded.read_task(torch.zeros(2, art_a.params["latent_channels"], 4, 4))
+        assert "success_prob" in out and out["success_prob"].shape == (2,)
+
+    class _Interrupt(BaseException):
+        pass
+
+    with Workspace(cfg_b.workspace.root) as wsb:
+        build_dataset(wsb, cfg_b)
+
+        def stop_at_6(step: int) -> None:
+            if step == 6:
+                raise _Interrupt()
+
+        with pytest.raises(_Interrupt):
+            train_worldmodel(wsb, cfg_b, "wm-diff-toy", on_step=stop_at_6)
+        run_id = wsb.db.execute("SELECT id FROM runs WHERE kind = 'train_wm'").fetchone()["id"]
+        art_b = train_worldmodel(wsb, cfg_b, "", resume=run_id)
+        state_b = torch.load(checkpoint_path(wsb, art_b), map_location="cpu", weights_only=True)
+
+    assert set(state_a) == set(state_b)
+    for k in state_a:
+        assert torch.equal(state_a[k], state_b[k]), f"diffusion 参数 {k} 在续训后不一致"

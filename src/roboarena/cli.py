@@ -13,7 +13,7 @@ from typing import Any
 from roboarena import __version__
 from roboarena.agent.chat import open_chat
 from roboarena.agent.loop import ToolEvent, Turn
-from roboarena.agent.tools import ACCESS_ZH, TOOLS, Tool
+from roboarena.agent.tools import ACCESS_ZH, EXTENDED_TOOLS, TOOLS, Tool
 from roboarena.aieval.cases import BUCKETS, toolcall_cases
 from roboarena.aieval.report import render_report as render_ai_report
 from roboarena.aieval.run import SUITES as AI_SUITES
@@ -444,7 +444,7 @@ def _ask(tool: Tool, tool_args: dict[str, Any]) -> bool:
 def cmd_chat(cfg: Config, args: argparse.Namespace) -> int:
     with Workspace(cfg.workspace.root) as ws:
         gateway = make_gateway(cfg, ws)
-        with open_chat(ws, cfg, gateway, resume=args.resume, model=args.model) as chat:
+        with open_chat(ws, cfg, gateway, resume=args.resume, model=args.model, tools=EXTENDED_TOOLS) as chat:
             if args.once is not None:
                 # 单次提问没有办法当面问用户：需确认的操作只有 --yes 预先同意了才执行
                 turn = chat.say(args.once, confirm=(lambda tool, a: True) if args.yes else None)

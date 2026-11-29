@@ -174,3 +174,28 @@ def test_verdict_counts_every_mention():
     assert verify("没有数字的回答。", []).ok and verify("没有数字的回答。", []).mentions == ()
     # 同一个数字写两次算两次：幻觉率（按数字）的分母是出现的次数
     assert len(verify("0.61 和 0.61", [BOARD]).unsupported) == 2
+
+
+# ---- v0.4 跨实体数字归因校验 ----
+
+
+MULTI_BOARD = (
+    '{"suite": "bench", "n_policies": 2, "rows": ['
+    '{"rank": 1, "policy": "atlas", "successes": 14, "n": 16, "success_rate": 0.875, "ci95": [0.64, 0.965]},'
+    '{"rank": 2, "policy": "bc-weak", "successes": 4, "n": 16, "success_rate": 0.25, "ci95": [0.102, 0.495]}'
+    "]}"
+)
+
+
+def test_cross_entity_attribution_catches_swapped_numbers():
+    # 正确归因：各自用自己的数字 + 共享字段（16、95、2）都通过
+    ok_ans = "共 2 个策略。atlas 成功率 87.5%（14/16，95% 区间上界 0.965）。bc-weak 成功率 25%（4/16）。"
+    assert _unsupported(ok_ans, MULTI_BOARD) == []
+
+    # 跨策略张冠李戴：把 bc-weak 的 25% / 4 次套到 atlas 头上 → 必须拦截
+    swapped = "atlas 成功率是 25%，成功 4 次。"
+    assert _unsupported(swapped, MULTI_BOARD) == ["25%", "4"]
+
+    # 同一句话同时点名两个实体做对比时不误报
+    compare_line = "atlas 比 bc-weak 高，成功率分别是 87.5% 和 25%。"
+    assert _unsupported(compare_line, MULTI_BOARD) == []

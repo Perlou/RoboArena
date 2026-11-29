@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import re
@@ -24,12 +25,14 @@ from fastapi.staticfiles import StaticFiles
 
 from roboarena import __version__
 from roboarena.agent.chat import open_chat
+from roboarena.agent.tools import EXTENDED_TOOLS
 from roboarena.config import Config, with_overrides
 from roboarena.core.device import get_device
 from roboarena.core.errors import ConflictError, ModelError, NotFoundError, RoboArenaError
 from roboarena.core.log import get_logger, trace_id_var
 from roboarena.eval import agreement as eval_agreement
 from roboarena.eval import openloop as eval_openloop
+from roboarena.eval import replay as eval_replay
 from roboarena.eval import service as eval_service
 from roboarena.llm.gateway import Gateway
 from roboarena.serve.auth import (
@@ -48,6 +51,7 @@ from roboarena.serve.schemas import (
     ChatTurnOut,
     CreateEvalJobIn,
     EpisodeOut,
+    EpisodeReplayOut,
     EvalEpisodesOut,
     JobOut,
     LeaderboardOut,
@@ -62,8 +66,10 @@ from roboarena.serve.schemas import (
     TaskOut,
     ToolEventOut,
     VerdictOut,
+    WorldModelCompareOut,
+    WorldModelCompareRowOut,
 )
-from roboarena.serve.teleop import SessionTracker, handle_teleop
+from roboarena.serve.teleop import SessionTracker, encode_png, handle_teleop
 from roboarena.serve.worker import JobWorker
 from roboarena.store import evals as eval_store
 from roboarena.store.jobs import JobRecord, create_job, get_job, list_jobs
@@ -336,7 +342,7 @@ def create_app(
         )
 
     @app.get("/api/agreement", response_model=AgreementOut, tags=["platform"])
-    def api_agreement(
+    async def api_agreement(
         _principal: ReadPrincipal,
         worldmodel: Annotated[str, Query(pattern=_NAME_QUERY)],
         suite: Annotated[str | None, Query(pattern=_NAME_QUERY)] = None,
@@ -349,12 +355,44 @@ def create_app(
         if suite:
             overrides.append(f"eval.suite={json.dumps(suite)}")
         eff = with_overrides(state.cfg, overrides) if overrides else state.cfg
-        with Workspace(state.workspace_root) as ws:
-            report = eval_agreement.compute_agreement(ws, eff, worldmodel, max_steps=max_steps)
-        return AgreementOut(**report.to_dict())
+
+        def _compute() -> AgreementOut:
+            with Workspace(state.workspace_root) as ws:
+                report = eval_agreement.compute_agreement(ws, eff, worldmodel, max_steps=max_steps)
+            return AgreementOut(**report.to_dict())
+
+        return await asyncio.to_thread(_compute)
+
+    @app.get("/api/compare_worldmodels", response_model=WorldModelCompareOut, tags=["platform"])
+    async def api_compare_worldmodels(
+        _principal: ReadPrincipal,
+        suite: Annotated[str | None, Query(pattern=_NAME_QUERY)] = None,
+        task: Annotated[str | None, Query(pattern=_NAME_QUERY)] = None,
+        max_steps: Annotated[int | None, Query(ge=1)] = None,
+    ) -> WorldModelCompareOut:
+        overrides: list[str] = []
+        if task:
+            overrides.append(f"task.name={json.dumps(task)}")
+        if suite:
+            overrides.append(f"eval.suite={json.dumps(suite)}")
+        eff = with_overrides(state.cfg, overrides) if overrides else state.cfg
+
+        def _compare() -> WorldModelCompareOut:
+            with Workspace(state.workspace_root) as ws:
+                task_name, suite_name, steps_used, rows = eval_agreement.compare_worldmodels(
+                    ws, eff, max_steps=max_steps
+                )
+            return WorldModelCompareOut(
+                task=task_name,
+                suite=suite_name,
+                max_steps=steps_used,
+                rows=[WorldModelCompareRowOut(**r.to_dict()) for r in rows],
+            )
+
+        return await asyncio.to_thread(_compare)
 
     @app.get("/api/openloop", response_model=OpenLoopOut, tags=["platform"])
-    def api_openloop(
+    async def api_openloop(
         _principal: ReadPrincipal,
         worldmodel: Annotated[str, Query(pattern=_NAME_QUERY)],
         task: Annotated[str | None, Query(pattern=_NAME_QUERY)] = None,
@@ -362,9 +400,70 @@ def create_app(
         n_episodes: Annotated[int, Query(ge=1, le=200)] = 32,
     ) -> OpenLoopOut:
         eff = with_overrides(state.cfg, [f"task.name={json.dumps(task)}"]) if task else state.cfg
-        with Workspace(state.workspace_root) as ws:
-            report = eval_openloop.run_openloop(ws, eff, worldmodel, horizon=horizon, n_episodes=n_episodes)
-        return OpenLoopOut(**report.to_dict())
+
+        def _run() -> OpenLoopOut:
+            with Workspace(state.workspace_root) as ws:
+                report = eval_openloop.run_openloop(
+                    ws, eff, worldmodel, horizon=horizon, n_episodes=n_episodes
+                )
+            return OpenLoopOut(**report.to_dict())
+
+        return await asyncio.to_thread(_run)
+
+    @app.get("/api/replay", response_model=EpisodeReplayOut, tags=["platform"])
+    async def api_replay(
+        _principal: ReadPrincipal,
+        policy: Annotated[str, Query(pattern=_NAME_QUERY)],
+        worldmodel: Annotated[str, Query(pattern=_NAME_QUERY)] = eval_service.REAL,
+        suite: Annotated[str | None, Query(pattern=_NAME_QUERY)] = None,
+        task: Annotated[str | None, Query(pattern=_NAME_QUERY)] = None,
+        init_index: Annotated[int, Query(ge=0)] = 0,
+        max_steps: Annotated[int, Query(ge=1, le=100)] = 40,
+    ) -> EpisodeReplayOut:
+        """在指定初始状态上运行单回合真实 vs 神经并排回放，返回逐帧 PNG（FR-U5）。"""
+        overrides: list[str] = []
+        if task:
+            overrides.append(f"task.name={json.dumps(task)}")
+        if suite:
+            overrides.append(f"eval.suite={json.dumps(suite)}")
+        eff = with_overrides(state.cfg, overrides) if overrides else state.cfg
+
+        def _replay() -> EpisodeReplayOut:
+            with Workspace(state.workspace_root) as ws:
+                rep = eval_replay.replay_episode(
+                    ws,
+                    eff,
+                    policy,
+                    worldmodel,
+                    init_index=init_index,
+                    max_steps=max_steps,
+                )
+            real_b64 = [base64.b64encode(encode_png(fr)).decode("ascii") for fr in rep.real_frames]
+            neural_b64 = (
+                [base64.b64encode(encode_png(fr)).decode("ascii") for fr in rep.neural_frames]
+                if rep.neural_frames is not None
+                else None
+            )
+            return EpisodeReplayOut(
+                task=rep.task,
+                suite=rep.suite,
+                policy=rep.policy,
+                worldmodel=rep.worldmodel,
+                init_index=rep.init_index,
+                max_steps=rep.max_steps,
+                real_success=rep.real_success,
+                real_steps=rep.real_steps,
+                real_max_progress=rep.real_max_progress,
+                real_frames_b64=real_b64,
+                real_progress=rep.real_progress,
+                neural_success=rep.neural_success,
+                neural_steps=rep.neural_steps,
+                neural_max_progress=rep.neural_max_progress,
+                neural_frames_b64=neural_b64,
+                neural_progress=rep.neural_progress,
+            )
+
+        return await asyncio.to_thread(_replay)
 
     @app.get("/api/runs", response_model=list[RunSummaryOut], tags=["platform"])
     def api_runs(
@@ -527,7 +626,9 @@ def create_app(
                 with Workspace(state.workspace_root) as ws:
                     gateway = state.gateway_factory(state.cfg, ws)
                     try:
-                        with open_chat(ws, state.cfg, gateway, resume=sid, model=body.model) as chat:
+                        with open_chat(
+                            ws, state.cfg, gateway, resume=sid, model=body.model, tools=EXTENDED_TOOLS
+                        ) as chat:
                             turn = chat.say(body.message, role=principal.role, confirm=confirm_fn)
                             return ChatTurnOut(
                                 session_id=chat.run.id,

@@ -32,6 +32,7 @@ LATENT_PARAMS = (
     "n_heads",
     "n_layers",
     "readout_hidden",
+    "use_success_head",
 )
 
 
@@ -276,10 +277,13 @@ class TaskReadoutHead(nn.Module):
         spec: TaskSpec,
         hidden: int,
         label_stats: Mapping[str, Mapping[str, list[float]]] | None = None,
+        *,
+        use_success_head: bool = False,
     ) -> None:
         super().__init__()
         self.label_fields = dict(spec.label_fields)
         self.angle_fields = {k: tuple(int(i) for i in v) for k, v in spec.angle_fields.items()}
+        self.use_success_head = bool(use_success_head)
         c_mid = max(latent_channels, 32)
         self.conv = nn.Sequential(
             nn.Conv2d(latent_channels + 2, c_mid, 3, padding=1),
@@ -297,6 +301,7 @@ class TaskReadoutHead(nn.Module):
             nn.SiLU(),
         )
         self.progress_head = nn.Linear(hidden, 1)
+        self.success_head: nn.Linear | None = nn.Linear(hidden, 1) if self.use_success_head else None
 
         self._field_meta: dict[str, tuple[int, tuple[int, ...], tuple[int, ...]]] = {}
         heads: dict[str, nn.Module] = {}
@@ -343,7 +348,7 @@ class TaskReadoutHead(nn.Module):
         return self.trunk(pooled)
 
     def read_raw(self, latents: Tensor) -> dict[str, Any]:
-        """返回用于训练损失的原始预测：progress 在 (0, 1)，标签分线性标准化值与角度 (sin, cos)。"""
+        """返回用于训练损失的原始预测：progress 在 (0, 1)，可选 success_logit，标签分线性与角度 (sin, cos)。"""
         h = self._features(latents)
         progress = torch.sigmoid(self.progress_head(h)).squeeze(-1)  # [B]
         labels: dict[str, dict[str, Tensor]] = {}
@@ -357,12 +362,17 @@ class TaskReadoutHead(nn.Module):
                 "sin": ang_raw[:, :, 0],
                 "cos": ang_raw[:, :, 1],
             }
-        return {"progress": progress, "labels": labels}
+        out: dict[str, Any] = {"progress": progress, "labels": labels}
+        if self.success_head is not None:
+            out["success_logit"] = self.success_head(h).squeeze(-1)
+        return out
 
     def read_task(self, latents: Tensor) -> dict[str, Tensor]:
-        """还原到环境尺度与主值角度 (-π, π]，返回 {"progress": [B], **labels}。"""
+        """还原到环境尺度与主值角度 (-π, π]，返回 {"progress": [B], **labels}（开启独立成功头时附 success_prob）。"""
         raw = self.read_raw(latents)
         out: dict[str, Tensor] = {"progress": raw["progress"]}
+        if "success_logit" in raw:
+            out["success_prob"] = torch.sigmoid(raw["success_logit"])
         b = latents.shape[0]
         for name, (dim, lin_idx, ang_idx) in self._field_meta.items():
             part = raw["labels"][name]
@@ -400,6 +410,7 @@ class LatentWorldModel(nn.Module):
         n_heads: int = 4,
         n_layers: int = 4,
         readout_hidden: int = 128,
+        use_success_head: bool = False,
         label_stats: Mapping[str, Mapping[str, list[float]]] | None = None,
     ) -> None:
         super().__init__()
@@ -428,7 +439,13 @@ class LatentWorldModel(nn.Module):
             n_heads=n_heads,
             n_layers=n_layers,
         )
-        self.readout = TaskReadoutHead(latent_channels, spec, readout_hidden, label_stats=label_stats)
+        self.readout = TaskReadoutHead(
+            latent_channels,
+            spec,
+            readout_hidden,
+            label_stats=label_stats,
+            use_success_head=use_success_head,
+        )
 
         self.register_buffer("action_low", torch.as_tensor(spec.action_low, dtype=torch.float32))
         self.register_buffer("action_high", torch.as_tensor(spec.action_high, dtype=torch.float32))

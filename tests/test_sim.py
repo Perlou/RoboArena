@@ -10,15 +10,16 @@ from roboarena.eval.runner import evaluate
 from roboarena.policies import build_policy
 from roboarena.sim import NeuralSim
 from roboarena.tasks import get_task
+from roboarena.worldmodel.diffusion import DiffusionWorldModel
 from roboarena.worldmodel.latent import LatentWorldModel
 
 
-@pytest.fixture(params=["real", "neural"])
+@pytest.fixture(params=["real", "neural", "diffusion"])
 def sim_pair(request):
     task = get_task("toy")
     if request.param == "real":
         sim = task.make_real_sim()
-    else:
+    elif request.param == "neural":
         torch.manual_seed(0)
         model = LatentWorldModel(
             task.spec,
@@ -32,6 +33,23 @@ def sim_pair(request):
         )
         model.eval()
         sim = NeuralSim(task, model, name="wm-unit", device=torch.device("cpu"), record_timings=True)
+    else:
+        torch.manual_seed(0)
+        model = DiffusionWorldModel(
+            task.spec,
+            context_frames=2,
+            latent_channels=8,
+            ae_width=16,
+            d_model=32,
+            n_heads=2,
+            n_layers=2,
+            readout_hidden=32,
+            use_success_head=True,
+            diffusion_steps=8,
+            sample_steps=3,
+        )
+        model.eval()
+        sim = NeuralSim(task, model, name="wm-diff-unit", device=torch.device("cpu"), record_timings=True)
     yield task, sim
     sim.close()
 

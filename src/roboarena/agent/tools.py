@@ -15,6 +15,8 @@ from typing import Any, Literal, get_args, get_origin, get_type_hints
 from roboarena.config import Config, describe_config, split_override, with_overrides
 from roboarena.core.errors import NotFoundError, RoboArenaError, ToolError
 from roboarena.data.dataset import load_dataset
+from roboarena.eval import agreement as eval_agreement
+from roboarena.eval import openloop as eval_openloop
 from roboarena.eval import service
 from roboarena.eval.stats import mcnemar_exact
 from roboarena.llm.api import ToolSpec
@@ -400,6 +402,84 @@ def _remove_policy(ctx: ToolContext, args: RemovePolicyArgs) -> dict[str, Any]:
     return {"removed": args.name, "removed_evals": delete_artifact(ctx.ws, args.name)}
 
 
+# ---- v0.4 扩展世界模型只读工具（与冻结的 11 工具 TOOLS 分离，供对话与 Web 助手使用） ----
+
+
+@dataclass(frozen=True)
+class WorldModelAgreementArgs:
+    worldmodel: str = arg("世界模型的名称", name=True)
+    suite: str = arg("评测集的名称；省略时用当前配置的评测集", "", name=True)
+    max_steps: int = arg("截断步数上限；0 表示用当前配置或任务默认值", 0)
+
+
+@dataclass(frozen=True)
+class WorldModelOpenLoopArgs:
+    worldmodel: str = arg("世界模型的名称", name=True)
+    horizon: int = arg("开环展开步数（1 到 100）", 20)
+    n_episodes: int = arg("参与评估的回合数（1 到 64）", 16)
+
+
+def _list_worldmodels(ctx: ToolContext, args: NoArgs) -> dict[str, Any]:
+    items = list_artifacts(ctx.ws, task=_task_name(ctx), kind="worldmodel")
+    listed = [
+        {
+            "worldmodel": a.name,
+            "backend": a.backend,
+            "steps": a.params.get("steps"),
+            "context_frames": a.params.get("context_frames"),
+            "val_1step_mse": a.params.get("val_1step_mse"),
+            "val_progress_mae": a.params.get("val_progress_mae"),
+            "created_at": a.created_at,
+        }
+        for a in items
+    ]
+    return {"n_worldmodels": len(listed), "worldmodels": listed}
+
+
+def _worldmodel_agreement(ctx: ToolContext, args: WorldModelAgreementArgs) -> dict[str, Any]:
+    cfg = _with_suite(ctx.cfg, args.suite)
+    ms = args.max_steps if args.max_steps > 0 else None
+    rep = eval_agreement.compute_agreement(ctx.ws, cfg, args.worldmodel, max_steps=ms, n_boot=500)
+    return {
+        "worldmodel": rep.worldmodel,
+        "suite": rep.suite,
+        "max_steps": rep.max_steps,
+        "n_policies": rep.n_policies,
+        "success_rate": {
+            "spearman_rho": rep.success_rate.spearman_rho,
+            "ci_policy": list(rep.success_rate.ci_policy),
+            "mmrv": rep.success_rate.mmrv,
+            "bias": rep.success_rate.bias,
+            "mae": rep.success_rate.mae,
+        },
+        "max_progress": {
+            "spearman_rho": rep.max_progress.spearman_rho,
+            "ci_policy": list(rep.max_progress.ci_policy),
+            "mmrv": rep.max_progress.mmrv,
+            "bias": rep.max_progress.bias,
+            "mae": rep.max_progress.mae,
+        },
+    }
+
+
+def _worldmodel_openloop(ctx: ToolContext, args: WorldModelOpenLoopArgs) -> dict[str, Any]:
+    horizon = max(1, min(args.horizon, 100))
+    n_episodes = max(1, min(args.n_episodes, 64))
+    rep = eval_openloop.run_openloop(ctx.ws, ctx.cfg, args.worldmodel, horizon=horizon, n_episodes=n_episodes)
+    return {
+        "worldmodel": rep.worldmodel,
+        "dataset": rep.dataset,
+        "split": rep.split,
+        "n_episodes": rep.n_episodes,
+        "horizon": rep.horizon,
+        "trusted_horizon": rep.trusted_horizon,
+        "trusted_horizon_pixel": rep.trusted_horizon_pixel,
+        "trusted_horizon_progress": rep.trusted_horizon_progress,
+        "step1_mse": rep.curve[0].mse if rep.curve else None,
+        "last_step_mse": rep.curve[-1].mse if rep.curve else None,
+    }
+
+
 TOOLS: dict[str, Tool] = {
     t.name: t
     for t in (
@@ -468,6 +548,35 @@ TOOLS: dict[str, Tool] = {
         ),
     )
 }
+
+WORLDMODEL_TOOLS: dict[str, Tool] = {
+    t.name: t
+    for t in (
+        Tool(
+            "list_worldmodels",
+            "列出当前任务已登记的全部世界模型（名称、后端、训练步数、一步预测 MSE）",
+            NoArgs,
+            "read",
+            _list_worldmodels,
+        ),
+        Tool(
+            "worldmodel_agreement",
+            "查询某个世界模型与真实仿真器的排序一致性（Spearman ρ、95% CI、MMRV、偏差与 MAE）",
+            WorldModelAgreementArgs,
+            "read",
+            _worldmodel_agreement,
+        ),
+        Tool(
+            "worldmodel_openloop",
+            "查询某个世界模型的开环预测误差与可信视野步数",
+            WorldModelOpenLoopArgs,
+            "read",
+            _worldmodel_openloop,
+        ),
+    )
+}
+
+EXTENDED_TOOLS: dict[str, Tool] = {**TOOLS, **WORLDMODEL_TOOLS}
 
 
 def tool_specs(tools: Mapping[str, Tool] = TOOLS) -> list[ToolSpec]:

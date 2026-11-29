@@ -5,6 +5,7 @@ import {
   fetchJobs,
   fetchLeaderboard,
   fetchSuites,
+  isAbortError,
   submitEvalJob,
   type ArtifactOut,
   type JobOut,
@@ -13,6 +14,7 @@ import {
   type TaskOut,
 } from "../api/client";
 import { IntervalBarChart } from "../components/IntervalBarChart";
+import { ReplayModal } from "../components/ReplayModal";
 import { formatNum } from "../components/chartMath";
 
 interface Props {
@@ -20,7 +22,7 @@ interface Props {
   onAuthError: (msg: string) => void;
 }
 
-/** 排行榜页（FR-U1、FR-U6）：查看真实/神经仿真器排行榜并提交后台评测任务。 */
+/** 排行榜页（FR-U1、FR-U5、FR-U6）：查看真实/神经仿真器排行榜、并排回合回放与提交后台评测任务。 */
 export function LeaderboardPage({ tasks, onAuthError }: Props) {
   const [task, setTask] = useState<string>(tasks[0]?.name ?? "pusht");
   const [suites, setSuites] = useState<SuiteOut[]>([]);
@@ -29,13 +31,16 @@ export function LeaderboardPage({ tasks, onAuthError }: Props) {
   const [worldmodels, setWorldmodels] = useState<ArtifactOut[]>([]);
   const [sim, setSim] = useState<string>("real");
   const [board, setBoard] = useState<LeaderboardOut | null>(null);
+  const [loadingBoard, setLoadingBoard] = useState<boolean>(false);
   const [jobs, setJobs] = useState<JobOut[]>([]);
   const [selectedPolicy, setSelectedPolicy] = useState<string>("");
+  const [replayPolicy, setReplayPolicy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const handleErr = useCallback(
     (e: unknown) => {
+      if (isAbortError(e)) return;
       if (e instanceof ApiError && e.authRequired) {
         onAuthError(e.message);
       }
@@ -51,10 +56,13 @@ export function LeaderboardPage({ tasks, onAuthError }: Props) {
   }, [tasks, task]);
 
   useEffect(() => {
-    let alive = true;
-    Promise.all([fetchSuites(task), fetchArtifacts(task, "policy"), fetchArtifacts(task, "worldmodel")])
+    const ctrl = new AbortController();
+    Promise.all([
+      fetchSuites(task, ctrl.signal),
+      fetchArtifacts(task, "policy", ctrl.signal),
+      fetchArtifacts(task, "worldmodel", ctrl.signal),
+    ])
       .then(([ss, ps, wms]) => {
-        if (!alive) return;
         setSuites(ss);
         if (ss.length > 0 && !ss.some((s) => s.name === suite)) {
           setSuite(ss[0].name);
@@ -67,18 +75,25 @@ export function LeaderboardPage({ tasks, onAuthError }: Props) {
         }
       })
       .catch(handleErr);
-    return () => {
-      alive = false;
-    };
+    return () => ctrl.abort();
   }, [task, suite, sim, handleErr]);
 
-  const reloadBoard = useCallback(() => {
-    if (!suite) return;
-    setError(null);
-    fetchLeaderboard({ task, suite, sim })
-      .then(setBoard)
-      .catch(handleErr);
-  }, [task, suite, sim, handleErr]);
+  const reloadBoard = useCallback(
+    (signal?: AbortSignal) => {
+      if (!suite) return;
+      setError(null);
+      setLoadingBoard(true);
+      fetchLeaderboard({ task, suite, sim }, signal)
+        .then(setBoard)
+        .catch(handleErr)
+        .finally(() => {
+          if (!signal?.aborted) {
+            setLoadingBoard(false);
+          }
+        });
+    },
+    [task, suite, sim, handleErr]
+  );
 
   const reloadJobs = useCallback(() => {
     fetchJobs(15)
@@ -89,8 +104,10 @@ export function LeaderboardPage({ tasks, onAuthError }: Props) {
   }, []);
 
   useEffect(() => {
-    reloadBoard();
+    const ctrl = new AbortController();
+    reloadBoard(ctrl.signal);
     reloadJobs();
+    return () => ctrl.abort();
   }, [reloadBoard, reloadJobs]);
 
   useEffect(() => {
@@ -151,7 +168,7 @@ export function LeaderboardPage({ tasks, onAuthError }: Props) {
             ))}
           </select>
         </label>
-        <button className="btn-secondary" onClick={reloadBoard}>
+        <button className="btn-secondary" onClick={() => reloadBoard()}>
           刷新
         </button>
       </section>
@@ -164,7 +181,9 @@ export function LeaderboardPage({ tasks, onAuthError }: Props) {
 
       <section className="card">
         <h3>排行榜明细</h3>
-        {board && board.rows.length > 0 ? (
+        {loadingBoard && !board ? (
+          <p className="muted">正在加载排行榜数据…</p>
+        ) : board && board.rows.length > 0 ? (
           <table className="data-table">
             <thead>
               <tr>
@@ -174,6 +193,7 @@ export function LeaderboardPage({ tasks, onAuthError }: Props) {
                 <th>成功率</th>
                 <th>95% Wilson 区间</th>
                 <th>平均最大进度</th>
+                <th>操作</th>
               </tr>
             </thead>
             <tbody>
@@ -191,6 +211,11 @@ export function LeaderboardPage({ tasks, onAuthError }: Props) {
                     [{formatNum(r.ci_low)}, {formatNum(r.ci_high)}]
                   </td>
                   <td>{formatNum(r.mean_max_progress)}</td>
+                  <td>
+                    <button className="btn-secondary btn-sm" onClick={() => setReplayPolicy(r.policy)}>
+                      回合回放
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -250,6 +275,17 @@ export function LeaderboardPage({ tasks, onAuthError }: Props) {
           </table>
         )}
       </section>
+
+      {replayPolicy && (
+        <ReplayModal
+          task={task}
+          suite={suite}
+          policy={replayPolicy}
+          worldmodels={worldmodels}
+          initialWorldmodel={sim}
+          onClose={() => setReplayPolicy(null)}
+        />
+      )}
     </div>
   );
 }

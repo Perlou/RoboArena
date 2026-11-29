@@ -10,7 +10,7 @@ import os
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -26,6 +26,23 @@ from roboarena.llm.openai_compat import OpenAIChatModel
 log = get_logger(__name__)
 
 BACKOFF_S = 0.5  # 第 k 次重试前等 BACKOFF_S * 2**(k-1) 秒
+
+
+@dataclass(frozen=True)
+class CascadeOutcome:
+    """级联路由结果（FR-F6）：先用小模型，报错或不满足校验条件时自动升级大模型。"""
+
+    completion: Completion
+    model: str
+    escalated: bool
+    reason: str | None = None
+
+
+def _default_cascade_ok(done: Completion) -> bool:
+    """默认的轻量可接受判断：不能空回答且不能含畸形工具调用。"""
+    if any(c.raw_arguments is not None for c in done.tool_calls):
+        return False
+    return bool(done.text.strip() or done.tool_calls)
 
 
 def request_key(
@@ -129,6 +146,63 @@ class Gateway:
                 return self._complete_with(backup, messages, tools, params, fallback_from=name)
             except ModelError as secondary:
                 raise ModelError(f"{primary}；备用模型也失败：{secondary}") from secondary
+
+    def complete_cascade(
+        self,
+        messages: Sequence[Message],
+        tools: Sequence[ToolSpec] = (),
+        *,
+        small_model: str,
+        large_model: str,
+        is_acceptable: Callable[[Completion], bool] | None = None,
+        temperature: float = 0.0,
+        max_tokens: int = 512,
+        seed: int = 0,
+    ) -> CascadeOutcome:
+        """级联路由（FR-F6）：优先调用小模型；出错或结果不满足 is_acceptable 时升级到大模型。"""
+        self._model(small_model)
+        self._model(large_model)
+        check = is_acceptable or _default_cascade_ok
+        try:
+            small_done = self.complete(
+                messages,
+                tools,
+                model=small_model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                seed=seed,
+            )
+        except ModelError as exc:
+            log.warning(
+                "级联路由：小模型调用失败，升级大模型",
+                extra={"small_model": small_model, "large_model": large_model, "error": str(exc)},
+            )
+            large_done = self.complete(
+                messages,
+                tools,
+                model=large_model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                seed=seed,
+            )
+            return CascadeOutcome(large_done, large_model, escalated=True, reason=f"small_error: {exc}")
+
+        if check(small_done):
+            return CascadeOutcome(small_done, small_model, escalated=False, reason=None)
+
+        log.warning(
+            "级联路由：小模型输出未通过检查，升级大模型",
+            extra={"small_model": small_model, "large_model": large_model},
+        )
+        large_done = self.complete(
+            messages,
+            tools,
+            model=large_model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            seed=seed,
+        )
+        return CascadeOutcome(large_done, large_model, escalated=True, reason="rejected_by_check")
 
     def _complete_with(
         self,

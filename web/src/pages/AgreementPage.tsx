@@ -3,39 +3,46 @@ import {
   ApiError,
   fetchAgreement,
   fetchArtifacts,
+  fetchCompareWorldModels,
   fetchOpenLoop,
   fetchSuites,
+  isAbortError,
   type AgreementOut,
   type ArtifactOut,
   type OpenLoopOut,
   type SuiteOut,
   type TaskOut,
+  type WorldModelCompareOut,
 } from "../api/client";
 import { AgreementScatterChart } from "../components/AgreementScatterChart";
 import { OpenLoopLineChart } from "../components/OpenLoopLineChart";
-import { formatCi, formatNum } from "../components/chartMath";
+import { formatCi, formatNum, pickDefaultWorldModel } from "../components/chartMath";
 
 interface Props {
   tasks: TaskOut[];
   onAuthError: (msg: string) => void;
 }
 
-/** 一致性与开环诊断页（FR-U2）：真实对神经散点图、秩相关与区间、MMRV、开环误差曲线与可信视野。 */
+/** 一致性与开环诊断页（FR-U2 + v0.4 多模型消融对比表）：真实对神经散点图、秩相关与区间、MMRV、开环误差曲线。 */
 export function AgreementPage({ tasks, onAuthError }: Props) {
   const [task, setTask] = useState<string>(tasks[0]?.name ?? "pusht");
   const [suites, setSuites] = useState<SuiteOut[]>([]);
   const [suite, setSuite] = useState<string>("main");
   const [worldmodels, setWorldmodels] = useState<ArtifactOut[]>([]);
   const [wm, setWm] = useState<string>("");
-  const [maxSteps, setMaxSteps] = useState<string>("");
+  const [maxSteps, setMaxSteps] = useState<string>("20");
   const [metric, setMetric] = useState<"max_progress" | "success_rate">("max_progress");
   const [olMode, setOlMode] = useState<"mse" | "progress_mae">("mse");
   const [agreement, setAgreement] = useState<AgreementOut | null>(null);
   const [openloop, setOpenloop] = useState<OpenLoopOut | null>(null);
+  const [compare, setCompare] = useState<WorldModelCompareOut | null>(null);
+  const [loadingAgr, setLoadingAgr] = useState<boolean>(false);
+  const [loadingOl, setLoadingOl] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
   const handleErr = useCallback(
     (e: unknown) => {
+      if (isAbortError(e)) return;
       if (e instanceof ApiError && e.authRequired) {
         onAuthError(e.message);
       }
@@ -45,33 +52,66 @@ export function AgreementPage({ tasks, onAuthError }: Props) {
   );
 
   useEffect(() => {
-    Promise.all([fetchSuites(task), fetchArtifacts(task, "worldmodel")])
+    const ctrl = new AbortController();
+    Promise.all([fetchSuites(task, ctrl.signal), fetchArtifacts(task, "worldmodel", ctrl.signal)])
       .then(([ss, wms]) => {
         setSuites(ss);
         if (ss.length > 0 && !ss.some((s) => s.name === suite)) {
           setSuite(ss[0].name);
         }
         setWorldmodels(wms);
-        setWm((prev) => (prev && wms.some((w) => w.name === prev) ? prev : (wms[0]?.name ?? "")));
+        setWm((prev) => (prev && wms.some((w) => w.name === prev) ? prev : pickDefaultWorldModel(wms)));
       })
       .catch(handleErr);
+    return () => ctrl.abort();
   }, [task, suite, handleErr]);
 
+  // 多模型消融对比表
+  useEffect(() => {
+    if (!suite) return;
+    const ctrl = new AbortController();
+    const ms = maxSteps ? Number(maxSteps) : undefined;
+    fetchCompareWorldModels({ task, suite, max_steps: ms }, ctrl.signal)
+      .then(setCompare)
+      .catch((e) => {
+        if (!isAbortError(e)) {
+          setCompare(null);
+        }
+      });
+    return () => ctrl.abort();
+  }, [task, suite, maxSteps]);
+
+  // 选中世界模型的一致性与开环曲线（AbortController 防竞态）
   useEffect(() => {
     if (!wm || !suite) return;
+    const ctrl = new AbortController();
     setError(null);
+    setLoadingAgr(true);
+    setLoadingOl(true);
     const ms = maxSteps ? Number(maxSteps) : undefined;
-    fetchAgreement({ worldmodel: wm, task, suite, max_steps: ms })
+
+    fetchAgreement({ worldmodel: wm, task, suite, max_steps: ms }, ctrl.signal)
       .then(setAgreement)
       .catch((e) => {
+        if (isAbortError(e)) return;
         setAgreement(null);
         handleErr(e);
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setLoadingAgr(false);
       });
-    fetchOpenLoop({ worldmodel: wm, task, horizon: 50, n_episodes: 32 })
+
+    fetchOpenLoop({ worldmodel: wm, task, horizon: 50, n_episodes: 32 }, ctrl.signal)
       .then(setOpenloop)
-      .catch(() => {
+      .catch((e) => {
+        if (isAbortError(e)) return;
         setOpenloop(null);
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setLoadingOl(false);
       });
+
+    return () => ctrl.abort();
   }, [wm, task, suite, maxSteps, handleErr]);
 
   const activeMetric = agreement ? (metric === "success_rate" ? agreement.success_rate : agreement.max_progress) : null;
@@ -151,9 +191,9 @@ export function AgreementPage({ tasks, onAuthError }: Props) {
           </div>
           <div className="kpi-card">
             <div className="kpi-label">开环综合可信视野</div>
-            <div className="kpi-value">{openloop ? `${openloop.trusted_horizon} 步` : "—"}</div>
+            <div className="kpi-value">{openloop ? `${openloop.trusted_horizon} 步` : loadingOl ? "计算中…" : "—"}</div>
             <div className="kpi-sub">
-              {openloop ? `画面 ${openloop.trusted_horizon_pixel} 步 / 进度 ${openloop.trusted_horizon_progress} 步` : "加载中"}
+              {openloop ? `画面 ${openloop.trusted_horizon_pixel} 步 / 进度 ${openloop.trusted_horizon_progress} 步` : "等待开环诊断"}
             </div>
           </div>
         </section>
@@ -161,7 +201,13 @@ export function AgreementPage({ tasks, onAuthError }: Props) {
 
       <div className="two-col">
         <section className="card">
-          {agreement ? <AgreementScatterChart agreement={agreement} metric={metric} /> : <p className="muted">暂无一致性数据。</p>}
+          {loadingAgr ? (
+            <p className="muted">正在计算排序一致性…</p>
+          ) : agreement ? (
+            <AgreementScatterChart agreement={agreement} metric={metric} />
+          ) : (
+            <p className="muted">当前截断步数下暂无一致性数据。</p>
+          )}
         </section>
         <section className="card">
           <div className="card-head-row">
@@ -178,9 +224,61 @@ export function AgreementPage({ tasks, onAuthError }: Props) {
               </button>
             </div>
           </div>
-          {openloop ? <OpenLoopLineChart openloop={openloop} mode={olMode} /> : <p className="muted">暂无开环曲线。</p>}
+          {loadingOl ? (
+            <p className="muted">正在计算开环误差曲线…</p>
+          ) : openloop ? (
+            <OpenLoopLineChart openloop={openloop} mode={olMode} />
+          ) : (
+            <p className="muted">暂无开环曲线。</p>
+          )}
         </section>
       </div>
+
+      {compare && compare.rows.length > 0 && (
+        <section className="card">
+          <h3>
+            多世界模型消融对比（{compare.suite}，max_steps = {compare.max_steps}，点击行切换详情）
+          </h3>
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>世界模型</th>
+                <th>后端</th>
+                <th>步数 / K</th>
+                <th>验证 1-step MSE</th>
+                <th>进度 Spearman ρ（95% CI）</th>
+                <th>进度 MMRV</th>
+                <th>可信视野</th>
+              </tr>
+            </thead>
+            <tbody>
+              {compare.rows.map((r) => (
+                <tr
+                  key={r.worldmodel}
+                  className={`clickable-row ${r.worldmodel === wm ? "row-selected" : ""}`}
+                  onClick={() => setWm(r.worldmodel)}
+                >
+                  <td>
+                    <code>{r.worldmodel}</code>
+                  </td>
+                  <td>{r.backend}</td>
+                  <td>
+                    {r.steps ?? "—"} / {r.context_frames ?? "—"}
+                  </td>
+                  <td>{formatNum(r.val_1step_mse, 6)}</td>
+                  <td>
+                    {r.n_policies > 0
+                      ? `${formatNum(r.progress_rho)} ${formatCi([r.progress_ci_low, r.progress_ci_high])}`
+                      : "未评测"}
+                  </td>
+                  <td>{formatNum(r.progress_mmrv, 4)}</td>
+                  <td>{r.trusted_horizon !== null ? `${r.trusted_horizon} 步` : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
     </div>
   );
 }

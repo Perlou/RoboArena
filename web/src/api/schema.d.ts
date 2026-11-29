@@ -75,6 +75,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/compare_worldmodels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Compare Worldmodels */
+        get: operations["api_compare_worldmodels_api_compare_worldmodels_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/evals/{eval_id}/episodes": {
         parameters: {
             query?: never;
@@ -193,6 +210,26 @@ export interface paths {
         };
         /** Api Openloop */
         get: operations["api_openloop_api_openloop_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/replay": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Api Replay
+         * @description 在指定初始状态上运行单回合真实 vs 神经并排回放，返回逐帧 PNG（FR-U5）。
+         */
+        get: operations["api_replay_api_replay_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -471,6 +508,41 @@ export interface components {
             steps: number;
             /** Success */
             success: boolean;
+        };
+        /** EpisodeReplayOut */
+        EpisodeReplayOut: {
+            /** Init Index */
+            init_index: number;
+            /** Max Steps */
+            max_steps: number;
+            /** Neural Frames B64 */
+            neural_frames_b64: string[] | null;
+            /** Neural Max Progress */
+            neural_max_progress: number | null;
+            /** Neural Progress */
+            neural_progress: number[] | null;
+            /** Neural Steps */
+            neural_steps: number | null;
+            /** Neural Success */
+            neural_success: boolean | null;
+            /** Policy */
+            policy: string;
+            /** Real Frames B64 */
+            real_frames_b64: string[];
+            /** Real Max Progress */
+            real_max_progress: number;
+            /** Real Progress */
+            real_progress: number[];
+            /** Real Steps */
+            real_steps: number;
+            /** Real Success */
+            real_success: boolean;
+            /** Suite */
+            suite: string;
+            /** Task */
+            task: string;
+            /** Worldmodel */
+            worldmodel: string;
         };
         /** EvalEpisodesOut */
         EvalEpisodesOut: {
@@ -810,6 +882,48 @@ export interface components {
             /** Unsupported */
             unsupported: string[];
         };
+        /** WorldModelCompareOut */
+        WorldModelCompareOut: {
+            /** Max Steps */
+            max_steps: number;
+            /** Rows */
+            rows: components["schemas"]["WorldModelCompareRowOut"][];
+            /** Suite */
+            suite: string;
+            /** Task */
+            task: string;
+        };
+        /** WorldModelCompareRowOut */
+        WorldModelCompareRowOut: {
+            /** Backend */
+            backend: string;
+            /** Context Frames */
+            context_frames: number | null;
+            /** N Policies */
+            n_policies: number;
+            /** Progress Ci High */
+            progress_ci_high: number | null;
+            /** Progress Ci Low */
+            progress_ci_low: number | null;
+            /** Progress Mmrv */
+            progress_mmrv: number | null;
+            /** Progress Rho */
+            progress_rho: number | null;
+            /** Steps */
+            steps: number | null;
+            /** Success Mmrv */
+            success_mmrv: number | null;
+            /** Success Rho */
+            success_rho: number | null;
+            /** Trusted Horizon */
+            trusted_horizon: number | null;
+            /** Val 1Step Mse */
+            val_1step_mse: number | null;
+            /** Val Progress Mae */
+            val_progress_mae: number | null;
+            /** Worldmodel */
+            worldmodel: string;
+        };
     };
     responses: never;
     parameters: never;
@@ -936,6 +1050,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ChatSessionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_compare_worldmodels_api_compare_worldmodels_get: {
+        parameters: {
+            query?: {
+                suite?: string | null;
+                task?: string | null;
+                max_steps?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorldModelCompareOut"];
                 };
             };
             /** @description Validation Error */
@@ -1170,6 +1317,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OpenLoopOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_replay_api_replay_get: {
+        parameters: {
+            query: {
+                policy: string;
+                worldmodel?: string;
+                suite?: string | null;
+                task?: string | null;
+                init_index?: number;
+                max_steps?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EpisodeReplayOut"];
                 };
             };
             /** @description Validation Error */

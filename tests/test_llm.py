@@ -350,6 +350,41 @@ def test_cache_key_depends_on_every_part_of_the_request():
     assert len({key, *others}) == 7
 
 
+def test_gateway_complete_cascade_small_first_and_escalates_on_rejection_or_error():
+    # 1) 小模型输出合格时直接采用小模型，不触发大模型
+    big = ScriptedModel("big", ["大模型答复"])
+    small = ScriptedModel("small", ["小模型答复"])
+    gw = Gateway(_llm(retries=0), models={"big": big, "small": small})
+    out = gw.complete_cascade(ASK, small_model="small", large_model="big")
+    assert (out.model, out.escalated, out.reason, out.completion.text) == ("small", False, None, "小模型答复")
+    assert len(big.requests) == 0
+
+    # 2) 小模型输出未通过自定义校验时自动升级大模型
+    big2 = ScriptedModel("big", ["可靠大模型答复"])
+    small2 = ScriptedModel("small", ["不确定"])
+    gw2 = Gateway(_llm(retries=0), models={"big": big2, "small": small2})
+    out2 = gw2.complete_cascade(
+        ASK,
+        small_model="small",
+        large_model="big",
+        is_acceptable=lambda c: len(c.text) >= 5,
+    )
+    assert (out2.model, out2.escalated, out2.reason, out2.completion.text) == (
+        "big",
+        True,
+        "rejected_by_check",
+        "可靠大模型答复",
+    )
+
+    # 3) 小模型报错时自动升级大模型
+    big3 = ScriptedModel("big", ["兜底答复"])
+    small3 = Flaky("small", 99, ScriptedModel("small", []))
+    gw3 = Gateway(_llm(retries=0), models={"big": big3, "small": small3}, sleep=lambda s: None)
+    out3 = gw3.complete_cascade(ASK, small_model="small", large_model="big")
+    assert out3.model == "big" and out3.escalated is True and out3.completion.text == "兜底答复"
+    assert out3.reason is not None and out3.reason.startswith("small_error:")
+
+
 def test_call_records_carry_usage_and_cost(tmp_path):
     ready = Completion("嗯", (), tokens_in=1_000_000, tokens_out=500_000, latency_ms=12.5, cached=False)
     calls = tmp_path / "llm_calls.jsonl"

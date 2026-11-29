@@ -130,6 +130,49 @@ class OpenLoopOut(BaseModel):
     curve: list[OpenLoopPointOut]
 
 
+class WorldModelCompareRowOut(BaseModel):
+    worldmodel: str
+    backend: str
+    steps: int | None
+    context_frames: int | None
+    val_1step_mse: float | None
+    val_progress_mae: float | None
+    n_policies: int
+    progress_rho: float | None
+    progress_ci_low: float | None
+    progress_ci_high: float | None
+    progress_mmrv: float | None
+    success_rho: float | None
+    success_mmrv: float | None
+    trusted_horizon: int | None
+
+
+class WorldModelCompareOut(BaseModel):
+    task: str
+    suite: str
+    max_steps: int
+    rows: list[WorldModelCompareRowOut]
+
+
+class EpisodeReplayOut(BaseModel):
+    task: str
+    suite: str
+    policy: str
+    worldmodel: str
+    init_index: int
+    max_steps: int
+    real_success: bool
+    real_steps: int
+    real_max_progress: float
+    real_frames_b64: list[str]
+    real_progress: list[float]
+    neural_success: bool | None
+    neural_steps: int | None
+    neural_max_progress: float | None
+    neural_frames_b64: list[str] | None
+    neural_progress: list[float] | None
+
+
 class MetricPointOut(BaseModel):
     step: int
     name: str

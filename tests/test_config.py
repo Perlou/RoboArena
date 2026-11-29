@@ -204,13 +204,33 @@ def test_serve_config_defaults_and_validation():
 def test_worldmodel_config_defaults_and_validation():
     wm = Config().worldmodel
     assert (wm.backend, wm.context_frames, wm.rollout_steps) == ("latent", 4, 4)
+    assert (wm.latent_noise_std, wm.use_success_head, wm.diffusion_steps, wm.sample_steps) == (
+        0.0,
+        False,
+        20,
+        4,
+    )
+    diff_cfg = load_config(
+        overrides=[
+            'worldmodel.backend="diffusion"',
+            "worldmodel.latent_noise_std=0.05",
+            "worldmodel.use_success_head=true",
+            "worldmodel.diffusion_steps=16",
+            "worldmodel.sample_steps=4",
+        ]
+    )
+    assert diff_cfg.worldmodel.backend == "diffusion"
+    assert diff_cfg.worldmodel.use_success_head is True
     for override, msg in [
-        ('worldmodel.backend="diffusion"', "worldmodel.backend 应为 latent 之一"),
+        ('worldmodel.backend="vqgan"', "worldmodel.backend 应为"),
         ("worldmodel.context_frames=0", "worldmodel.context_frames 应大于 0"),
         ("worldmodel.d_model=101", "必须能被 n_heads"),
         ("worldmodel.n_heads=5", "必须能被 n_heads"),
         ("worldmodel.lr=0", "worldmodel.lr 与 grad_clip 应大于 0"),
         ("worldmodel.high_progress_prob=1.5", "worldmodel.high_progress_prob 应在"),
+        ("worldmodel.latent_noise_std=-0.1", "worldmodel.latent_noise_std 不能是负数"),
+        ("worldmodel.diffusion_steps=0", "worldmodel.sample_steps"),
+        ("worldmodel.sample_steps=25", "worldmodel.sample_steps"),
     ]:
         with pytest.raises(ConfigError, match=msg):
             load_config(overrides=[override])

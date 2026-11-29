@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
@@ -121,14 +121,20 @@ def _refused(call: ToolCall, status: Status, message: str, tool: Tool | None = N
     )
 
 
-def _run_call(ctx: ToolContext, call: ToolCall, role: str, confirm: Confirm | None) -> ToolEvent:
+def _run_call(
+    ctx: ToolContext,
+    call: ToolCall,
+    role: str,
+    confirm: Confirm | None,
+    tools: Mapping[str, Tool] = TOOLS,
+) -> ToolEvent:
     if call.raw_arguments is not None:
         if not call.name:
             return _refused(call, "invalid", f"工具调用不是合法的 JSON：{call.raw_arguments[:200]}")
         return _refused(call, "invalid", f"工具调用的参数不是一个 JSON 对象：{call.raw_arguments[:200]}")
-    if call.name not in TOOLS:
-        return _refused(call, "invalid", f"没有名为 {call.name} 的工具；可用的工具有：{'、'.join(TOOLS)}")
-    tool = TOOLS[call.name]
+    if call.name not in tools:
+        return _refused(call, "invalid", f"没有名为 {call.name} 的工具；可用的工具有：{'、'.join(tools)}")
+    tool = tools[call.name]
     try:
         args = asdict(parse_args(tool.args, call.arguments))
     except ToolError as exc:
@@ -151,7 +157,7 @@ def _run_call(ctx: ToolContext, call: ToolCall, role: str, confirm: Confirm | No
     elif tool.access not in allow:
         message = f"工具 {tool.name} 属于「{ACCESS_ZH[tool.access]}」一档，这次调用没有得到许可，没有执行"
         return _refused(call, "denied", message, tool)
-    observation = execute(ctx, tool.name, call.arguments, allow=allow)  # 再过一遍 execute 的把关
+    observation = execute(ctx, tool.name, call.arguments, allow=allow, tools=tools)  # 再过一遍 execute 的把关
     return ToolEvent(
         call.id,
         tool.name,
@@ -186,13 +192,14 @@ def run_turn(
     confirm: Confirm | None = None,
     seed: int = 0,
     clock: Callable[[], float] = time.monotonic,
+    tools: Mapping[str, Tool] = TOOLS,
 ) -> Turn:
     """处理用户的一句话，直到模型给出不带工具调用的回答，或撞到某个上限。会往 session 里追加消息。
 
     confirm 为 None 表示没有办法询问用户：需确认的工具一律不执行。
     """
     limits = ctx.cfg.agent
-    specs = tool_specs()
+    specs = tool_specs(tools)
     session.messages.append(Message("user", user_text))
     session.sources.append(user_text)
     events: list[ToolEvent] = []
@@ -238,7 +245,7 @@ def run_turn(
                         call, "skipped", f"已达到工具调用次数的上限（{limits.max_tool_calls} 次），没有执行"
                     )
                 else:
-                    event = _run_call(ctx, call, role, confirm)
+                    event = _run_call(ctx, call, role, confirm, tools=tools)
                 events.append(event)
                 full = _dumps(event.observation)
                 session.sources.append(full)

@@ -180,13 +180,15 @@ def test_a_wrong_number_fails_and_counts_as_hallucinated(fixture_copy):
 
 
 def test_a_number_that_exists_but_belongs_to_another_policy_fails(fixture_copy):
-    """数字有出处，但不是问的那个：结果校验放过它，事实检查要拦住。"""
+    """数字在出处中存在但属于另一个策略：v0.4 跨实体归因校验会触发退回重答，仍不改时事实检查与校验双双拦住。"""
     ws, cfg = fixture_copy
     ctx0 = ToolContext(ws, cfg)
     other = next(p for p in fixture.POLICIES if abs(_rate(ctx0, p) - _rate(ctx0, "random")) > 0.05)
-    ctx, before, turns = _play(fixture_copy, RATE_CASE, [BOARD, f"random 的成功率是 {_rate(ctx0, other)}。"])
+    wrong_answer = f"random 的成功率是 {_rate(ctx0, other)}。"
+    ctx, before, turns = _play(fixture_copy, RATE_CASE, [BOARD, wrong_answer, wrong_answer])
     score = check_task(RATE_CASE, ctx, before, turns)
-    assert not score.passed and score.unsupported_numbers == 0
+    assert turns[0].retried is True
+    assert not score.passed and score.unsupported_numbers == 1
 
 
 def test_a_missing_name_fails(fixture_copy):

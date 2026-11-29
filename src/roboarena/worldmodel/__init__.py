@@ -12,9 +12,11 @@ from roboarena.core.device import get_device
 from roboarena.core.errors import NotFoundError, RoboArenaError
 from roboarena.tasks.api import TaskSpec
 from roboarena.worldmodel.api import WorldModel
+from roboarena.worldmodel.diffusion import DIFFUSION_PARAMS, DiffusionWorldModel
 from roboarena.worldmodel.latent import LATENT_PARAMS, LatentWorldModel
 
 __all__ = [
+    "DiffusionWorldModel",
     "LatentWorldModel",
     "WorldModel",
     "build_worldmodel",
@@ -26,13 +28,17 @@ __all__ = [
 WorldModelBuilder = Callable[[TaskSpec, Mapping[str, Any], Path | None, torch.device], WorldModel]
 
 
+def _coerce_param(key: str, value: Any) -> Any:
+    return bool(value) if key == "use_success_head" else int(value)
+
+
 def _build_latent(
     spec: TaskSpec,
     params: Mapping[str, Any],
     checkpoint: Path | None,
     device: torch.device,
 ) -> WorldModel:
-    kwargs = {key: int(params[key]) for key in LATENT_PARAMS if key in params}
+    kwargs = {key: _coerce_param(key, params[key]) for key in LATENT_PARAMS if key in params}
     label_stats = params.get("label_stats")
     model = LatentWorldModel(spec, **kwargs, label_stats=label_stats)
     if checkpoint is not None:
@@ -42,8 +48,25 @@ def _build_latent(
     return model
 
 
+def _build_diffusion(
+    spec: TaskSpec,
+    params: Mapping[str, Any],
+    checkpoint: Path | None,
+    device: torch.device,
+) -> WorldModel:
+    kwargs = {key: _coerce_param(key, params[key]) for key in DIFFUSION_PARAMS if key in params}
+    label_stats = params.get("label_stats")
+    model = DiffusionWorldModel(spec, **kwargs, label_stats=label_stats)
+    if checkpoint is not None:
+        state = torch.load(checkpoint, map_location="cpu", weights_only=True)
+        model.load_state_dict(state)
+    model.to(device).eval()
+    return model
+
+
 _BACKENDS: dict[str, WorldModelBuilder] = {
     "latent": _build_latent,
+    "diffusion": _build_diffusion,
 }
 
 
@@ -67,6 +90,6 @@ def build_worldmodel(
         raise NotFoundError(
             f"没有名为 {backend} 的世界模型后端。已注册：{'、'.join(list_worldmodel_backends())}"
         )
-    if checkpoint is None and backend == "latent":
-        raise RoboArenaError("latent 世界模型需要检查点文件")
+    if checkpoint is None and backend in ("latent", "diffusion"):
+        raise RoboArenaError(f"{backend} 世界模型需要检查点文件")
     return _BACKENDS[backend](spec, params, checkpoint, device or get_device())

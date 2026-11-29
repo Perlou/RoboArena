@@ -6,6 +6,7 @@ Spearman 秩相关、策略级与初始状态级 95% bootstrap 置信区间、MM
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -25,7 +26,7 @@ from roboarena.eval.stats import (
 )
 from roboarena.sim import REAL
 from roboarena.store import evals as eval_store
-from roboarena.store.registry import get_artifact
+from roboarena.store.registry import get_artifact, list_artifacts
 from roboarena.store.suites import load_suite
 from roboarena.store.workspace import Workspace
 from roboarena.tasks import get_task
@@ -313,3 +314,123 @@ def compute_truncation_curve(
         except NotFoundError:
             continue
     return out
+
+
+@dataclass(frozen=True)
+class WorldModelCompareRow:
+    worldmodel: str
+    backend: str
+    steps: int | None
+    context_frames: int | None
+    val_1step_mse: float | None
+    val_progress_mae: float | None
+    n_policies: int
+    progress_rho: float | None
+    progress_ci_low: float | None
+    progress_ci_high: float | None
+    progress_mmrv: float | None
+    success_rho: float | None
+    success_mmrv: float | None
+    trusted_horizon: int | None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "worldmodel": self.worldmodel,
+            "backend": self.backend,
+            "steps": self.steps,
+            "context_frames": self.context_frames,
+            "val_1step_mse": self.val_1step_mse,
+            "val_progress_mae": self.val_progress_mae,
+            "n_policies": self.n_policies,
+            "progress_rho": self.progress_rho,
+            "progress_ci_low": self.progress_ci_low,
+            "progress_ci_high": self.progress_ci_high,
+            "progress_mmrv": self.progress_mmrv,
+            "success_rho": self.success_rho,
+            "success_mmrv": self.success_mmrv,
+            "trusted_horizon": self.trusted_horizon,
+        }
+
+
+def _latest_openloop_horizon(ws: Workspace, task_name: str, worldmodel_name: str) -> int | None:
+    """从已有 openloop 运行记录里读取最新一次可信视野（不触发耗时推理）。"""
+    rows = ws.db.execute(
+        "SELECT id FROM runs WHERE kind = 'openloop' AND status = 'done' ORDER BY started_at DESC, id DESC LIMIT 50"
+    ).fetchall()
+    for row in rows:
+        meta_path = ws.root / "runs" / row["id"] / "meta.json"
+        if not meta_path.is_file():
+            continue
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if meta.get("worldmodel") == worldmodel_name and meta.get("task", task_name) == task_name:
+            th = meta.get("trusted_horizon")
+            if th is not None:
+                return int(th)
+    return None
+
+
+def compare_worldmodels(
+    ws: Workspace,
+    cfg: Config,
+    *,
+    max_steps: int | None = None,
+    n_boot: int = 500,
+) -> tuple[str, str, int, list[WorldModelCompareRow]]:
+    """汇总当前任务所有已登记世界模型的验证误差、排序一致性与可信视野，供多模型消融对比表展示（v0.4）。"""
+    task = get_task(cfg.task.name)
+    spec = task.spec
+    suite = load_suite(ws, spec.name, cfg.eval.suite)
+    target_steps = max_steps if max_steps is not None else (cfg.eval.max_steps or spec.max_steps)
+
+    wms = list_artifacts(ws, task=spec.name, kind="worldmodel")
+    out: list[WorldModelCompareRow] = []
+    for wm in wms:
+        params = wm.params or {}
+        steps_val = int(params["steps"]) if params.get("steps") is not None else None
+        ctx_val = int(params["context_frames"]) if params.get("context_frames") is not None else None
+        mse_val = float(params["val_1step_mse"]) if params.get("val_1step_mse") is not None else None
+        pmae_val = float(params["val_progress_mae"]) if params.get("val_progress_mae") is not None else None
+
+        n_policies = 0
+        p_rho = p_lo = p_hi = p_mmrv = s_rho = s_mmrv = None
+        try:
+            rep = compute_agreement(ws, cfg, wm.name, max_steps=target_steps, n_boot=n_boot)
+            n_policies = rep.n_policies
+            p_rho = rep.max_progress.spearman_rho
+            p_lo, p_hi = rep.max_progress.ci_policy
+            p_mmrv = rep.max_progress.mmrv
+            s_rho = rep.success_rate.spearman_rho
+            s_mmrv = rep.success_rate.mmrv
+        except NotFoundError:
+            pass
+
+        trusted = _latest_openloop_horizon(ws, spec.name, wm.name)
+        out.append(
+            WorldModelCompareRow(
+                worldmodel=wm.name,
+                backend=wm.backend,
+                steps=steps_val,
+                context_frames=ctx_val,
+                val_1step_mse=mse_val,
+                val_progress_mae=pmae_val,
+                n_policies=n_policies,
+                progress_rho=p_rho,
+                progress_ci_low=p_lo,
+                progress_ci_high=p_hi,
+                progress_mmrv=p_mmrv,
+                success_rho=s_rho,
+                success_mmrv=s_mmrv,
+                trusted_horizon=trusted,
+            )
+        )
+    out.sort(
+        key=lambda r: (
+            r.progress_rho is None,
+            -(r.progress_rho if r.progress_rho is not None else -2.0),
+            r.worldmodel,
+        )
+    )
+    return spec.name, suite.name, target_steps, out

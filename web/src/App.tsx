@@ -9,10 +9,11 @@ import {
   type TaskOut,
 } from "./api/client";
 import { AgreementPage } from "./pages/AgreementPage";
+import { ChatPage } from "./pages/ChatPage";
 import { LeaderboardPage } from "./pages/LeaderboardPage";
 import { TeleopPage } from "./pages/TeleopPage";
 
-type Tab = "leaderboard" | "agreement" | "teleop";
+type Tab = "leaderboard" | "agreement" | "teleop" | "chat";
 
 export function App() {
   const [tab, setTab] = useState<Tab>("leaderboard");
@@ -75,6 +76,9 @@ export function App() {
           <button className={tab === "teleop" ? "tab active" : "tab"} onClick={() => setTab("teleop")}>
             遥操作
           </button>
+          <button className={tab === "chat" ? "tab active" : "tab"} onClick={() => setTab("chat")}>
+            智能助手
+          </button>
         </nav>
         <div className="token-bar">
           <input
@@ -105,6 +109,7 @@ export function App() {
         {tab === "leaderboard" && <LeaderboardPage tasks={tasks} onAuthError={setAuthNotice} />}
         {tab === "agreement" && <AgreementPage tasks={tasks} onAuthError={setAuthNotice} />}
         {tab === "teleop" && <TeleopPage tasks={tasks} />}
+        {tab === "chat" && <ChatPage onAuthError={setAuthNotice} />}
       </main>
     </div>
   );

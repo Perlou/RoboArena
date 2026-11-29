@@ -28,7 +28,13 @@ COPY src ./src
 COPY configs ./configs
 COPY --from=web-builder /build/web/dist ./web/dist
 
-RUN uv sync --frozen --no-dev
+ARG TORCH_CPU_ONLY=1
+RUN if [ "$TORCH_CPU_ONLY" = "1" ]; then \
+        uv sync --frozen --no-dev && \
+        uv pip install --python .venv/bin/python --force-reinstall --no-deps --index-url https://download.pytorch.org/whl/cpu torch; \
+    else \
+        uv sync --frozen --no-dev; \
+    fi && rm -rf /root/.cache/uv /root/.cache/pip
 
 VOLUME ["/workspace"]
 EXPOSE 8000

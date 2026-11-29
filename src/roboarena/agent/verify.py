@@ -11,10 +11,12 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 _NUMBER = re.compile(
     r"(?P<int>\d{1,3}(?:,\d{3})+(?!\d)|\d+)(?:\.(?P<frac>\d+))?"
@@ -24,6 +26,8 @@ _NUMBER = re.compile(
 # 行首的编号：可以带标题的井号、列表的短横，如「1. 」「3) 」「（4）」「- 5、」「## 2. 」。「0.5」这样后面还有数字的不是编号
 _ENUMERATOR = re.compile(r"^(\s*(?:#{1,6}\s*)?(?:[-*•]\s+)?)[（(]?\d{1,3}[)）.、](?!\d)", re.MULTILINE)
 _ORDINAL = re.compile(r"第\s*\d+\s*(?:步|点|条|项|节|章|部分)")
+_SEGMENT_SPLIT = re.compile(r"[\n。；;！？!?]+")
+_ENTITY_KEYS = ("policy", "worldmodel", "name")
 _EPS = 1e-9
 
 
@@ -74,16 +78,78 @@ def mentions(answer: str) -> tuple[Mention, ...]:
     return tuple(_numbers(_ORDINAL.sub("", text), skip_names=True))
 
 
+def _values_from_text(text: str) -> list[float]:
+    values: list[float] = []
+    for number in _numbers(text):
+        values.append(number.value)
+        if number.percent:
+            values.append(number.value / 100)
+        if "," in number.text:  # 紧凑的 JSON 里 [16,160,200] 也可能是三个数：两种读法都算
+            values += [float(part) for part in re.findall(r"\d+", number.text.split(".")[0])]
+    return values
+
+
 def _source_values(sources: Sequence[str]) -> list[float]:
     values: list[float] = []
     for source in sources:
-        for number in _numbers(source):
-            values.append(number.value)
-            if number.percent:
-                values.append(number.value / 100)
-            if "," in number.text:  # 紧凑的 JSON 里 [16,160,200] 也可能是三个数：两种读法都算
-                values += [float(part) for part in re.findall(r"\d+", number.text.split(".")[0])]
+        values.extend(_values_from_text(source))
     return values
+
+
+def _collect_entity_maps(sources: Sequence[str]) -> tuple[dict[str, list[float]], list[float]]:
+    """从结构化 JSON 工具输出里按实体名（policy/worldmodel/name）收集数值，并保留非实体共享数值。"""
+    entity_values: dict[str, list[float]] = {}
+    shared_values: list[float] = []
+
+    def walk(obj: Any) -> None:
+        if isinstance(obj, dict):
+            ent_name: str | None = None
+            for k in _ENTITY_KEYS:
+                v = obj.get(k)
+                if isinstance(v, str) and v.strip():
+                    ent_name = v.strip()
+                    break
+            if ent_name is not None:
+                # 仅当该对象包含数值统计字段时归档为实体记录
+                serialized = json.dumps(obj, ensure_ascii=False)
+                vals = _values_from_text(serialized)
+                entity_values.setdefault(ent_name, []).extend(vals)
+                return
+            for k, v in obj.items():
+                if isinstance(v, (dict, list)):
+                    walk(v)
+                else:
+                    shared_values.extend(_values_from_text(f"{k}: {v}"))
+        elif isinstance(obj, list):
+            for item in obj:
+                walk(item)
+        else:
+            shared_values.extend(_values_from_text(str(obj)))
+
+    for source in sources:
+        try:
+            parsed = json.loads(source)
+        except (ValueError, TypeError):
+            shared_values.extend(_values_from_text(source))
+            continue
+        if isinstance(parsed, (dict, list)):
+            walk(parsed)
+        else:
+            shared_values.extend(_values_from_text(source))
+
+    return entity_values, shared_values
+
+
+def _mentioned_entities(segment: str, entity_names: Sequence[str]) -> list[str]:
+    """找出语句段中按标识符边界提及的已知实体名（长名优先，避免短名误匹配长名的子串）。"""
+    found: list[str] = []
+    masked = segment
+    for name in sorted(entity_names, key=len, reverse=True):
+        pat = re.compile(rf"(?<![A-Za-z0-9._:-]){re.escape(name)}(?![A-Za-z0-9._:-])")
+        if pat.search(masked):
+            found.append(name)
+            masked = pat.sub(" " * len(name), masked)
+    return found
 
 
 def _matches(value: float, unit: float, source: float) -> bool:
@@ -118,7 +184,45 @@ def says(answer: str, value: float) -> bool:
 
 
 def verify(answer: str, sources: Sequence[str]) -> Verdict:
-    """sources 是本次会话里全部的工具输出与用户输入（原文）。"""
+    """sources 是本次会话里全部的工具输出与用户输入（原文）。
+
+    除全局出处检查外，当工具输出包含多个具名实体（如多条策略或世界模型）且回答的某个语句段
+    仅点名其中一个实体时，额外拦截把其他实体的数字张冠李戴到该实体名下的情况（v0.4）。
+    """
     values = _source_values(sources)
-    found = mentions(answer)
-    return Verdict(found, tuple(m for m in found if not _supported(m, values)))
+    entity_values, shared_values = _collect_entity_maps(sources)
+    check_attribution = len(entity_values) >= 2
+    entity_names = tuple(entity_values.keys())
+
+    cleaned = _ENUMERATOR.sub(lambda m: m.group(1), answer)
+    cleaned = _ORDINAL.sub("", cleaned)
+
+    all_found: list[Mention] = []
+    bad: list[Mention] = []
+
+    if not check_attribution:
+        all_found = _numbers(cleaned, skip_names=True)
+        bad = [m for m in all_found if not _supported(m, values)]
+        return Verdict(tuple(all_found), tuple(bad))
+
+    for segment in _SEGMENT_SPLIT.split(cleaned):
+        seg_mentions = _numbers(segment, skip_names=True)
+        if not seg_mentions:
+            continue
+        all_found.extend(seg_mentions)
+        ents = _mentioned_entities(segment, entity_names)
+        if len(ents) == 1:
+            target = ents[0]
+            allowed = [*entity_values[target], *shared_values]
+            others = [v for name, vals in entity_values.items() if name != target for v in vals]
+            for m in seg_mentions:
+                if not _supported(m, values):
+                    bad.append(m)
+                elif not _supported(m, allowed) and _supported(m, others):
+                    bad.append(m)
+        else:
+            for m in seg_mentions:
+                if not _supported(m, values):
+                    bad.append(m)
+
+    return Verdict(tuple(all_found), tuple(bad))

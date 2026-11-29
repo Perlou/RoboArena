@@ -10,12 +10,12 @@ from __future__ import annotations
 
 import copy
 import json
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 from roboarena.agent.loop import Confirm, Role, Session, Turn, run_turn
-from roboarena.agent.tools import ToolContext
+from roboarena.agent.tools import TOOLS, Tool, ToolContext
 from roboarena.config import Config
 from roboarena.core.errors import NotFoundError, RoboArenaError
 from roboarena.llm.gateway import Gateway
@@ -32,6 +32,7 @@ class Chat:
     model: str
     session: Session
     turns: int
+    tools: Mapping[str, Tool] = field(default_factory=lambda: TOOLS)
 
     def say(self, text: str, *, confirm: Confirm | None = None, role: Role = "write") -> Turn:
         """处理用户的一句话并存盘。中途出错时这一轮不留痕迹：对话还停在上一轮结束的地方。"""
@@ -45,6 +46,7 @@ class Chat:
             role=role,
             confirm=confirm,
             seed=self.ctx.cfg.seed,
+            tools=self.tools,
         )
         self.session = trial
         self.turns += 1
@@ -74,7 +76,13 @@ class Chat:
 
 @contextmanager
 def open_chat(
-    ws: Workspace, cfg: Config, gateway: Gateway, *, resume: str | None = None, model: str | None = None
+    ws: Workspace,
+    cfg: Config,
+    gateway: Gateway,
+    *,
+    resume: str | None = None,
+    model: str | None = None,
+    tools: Mapping[str, Tool] = TOOLS,
 ) -> Iterator[Chat]:
     """开始一次对话，或接着编号为 resume 的那次继续。接着聊时默认沿用当时的模型。"""
     if resume is None:
@@ -99,6 +107,6 @@ def open_chat(
         previous = gateway.calls_path
         gateway.calls_path = run.dir / "llm_calls.jsonl"
         try:
-            yield Chat(run, ToolContext(ws, cfg), gateway, name, session, turns)
+            yield Chat(run, ToolContext(ws, cfg), gateway, name, session, turns, tools=tools)
         finally:
             gateway.calls_path = previous

@@ -34,7 +34,10 @@ from roboarena.store.registry import Artifact, get_artifact, register_artifact
 from roboarena.store.runs import Run, resume_run, start_run, truncate_metrics
 from roboarena.store.workspace import Workspace
 from roboarena.tasks import get_task
+from roboarena.worldmodel.diffusion import DIFFUSION_PARAMS, DiffusionWorldModel
 from roboarena.worldmodel.latent import LATENT_PARAMS, LatentWorldModel, psnr_from_mse
+
+TrainableWorldModel = LatentWorldModel | DiffusionWorldModel
 
 log = get_logger(__name__)
 
@@ -77,7 +80,7 @@ def _extract_label_stats(dataset: Dataset) -> dict[str, dict[str, list[float]]]:
 
 
 def _readout_loss(
-    model: LatentWorldModel,
+    model: TrainableWorldModel,
     z_flat: Tensor,
     progress_flat: Tensor,
     labels_flat: dict[str, Tensor],
@@ -93,6 +96,15 @@ def _readout_loss(
         # 高进度帧更稀少且直接影响成功判定，给适度更高权重（基于任务无关的 progress 信号）
         weight = torch.where(target_p >= 0.85, 2.0, 1.0)
         total = total + (err * weight).sum() / weight.sum()
+
+        # 若启用独立二分类成功判定头，使用正样本加权 BCE 缓解成功帧极度稀疏问题（v0.4）
+        if "success_logit" in raw:
+            target_ok = (target_p > model.spec.success_threshold).float()
+            pos_w = target_ok.new_tensor(20.0)
+            bce = F.binary_cross_entropy_with_logits(
+                raw["success_logit"][valid_p], target_ok, pos_weight=pos_w
+            )
+            total = total + 0.25 * bce
 
     for name in sorted(model.spec.label_fields):
         if name not in labels_flat:
@@ -127,10 +139,12 @@ def _motion_weighted_mse(pred: Tensor, target: Tensor, prev: Tensor, motion_boos
 
 
 def compute_batch_losses(
-    model: LatentWorldModel,
+    model: TrainableWorldModel,
     batch: WorldModelBatch,
     wc: WorldModelConfig,
     device: torch.device,
+    *,
+    rng: np.random.Generator | None = None,
 ) -> dict[str, Tensor]:
     """计算一个序列批的自编码重建、隐空间多步预测、解码像素预测与任务判定头损失。"""
     k = model.context_frames
@@ -154,6 +168,11 @@ def compute_batch_losses(
     # 防止训练初期不准的 z_pred 反向污染解码器、把运动前景拉糊。
     z_detached = z_true.detach()
     z_win = z_detached[:, :k]
+    noise_rng = rng if rng is not None else make_rng(0, "wm:step_noise")
+    if wc.latent_noise_std > 0.0:
+        eps_np = noise_rng.standard_normal(size=tuple(z_win.shape)).astype(np.float32) * wc.latent_noise_std
+        z_win = z_win + torch.from_numpy(eps_np).to(device=device, dtype=z_win.dtype)
+
     latent_loss = z_true.new_zeros(())
     pixel_loss = z_true.new_zeros(())
     z_preds: list[Tensor] = []
@@ -165,8 +184,12 @@ def compute_batch_losses(
     try:
         for m in range(h_steps):
             a_win = actions_t[:, m : m + k]  # [B, K, A]
-            z_pred = model.predict(z_win, a_win)  # [B, C, h, w]
-            latent_loss = latent_loss + F.mse_loss(z_pred, z_detached[:, k + m])
+            z_target = z_detached[:, k + m]
+            if isinstance(model, DiffusionWorldModel):
+                z_pred = model.predict_train_step(z_win, a_win, z_target, noise_rng)
+            else:
+                z_pred = model.predict(z_win, a_win)  # [B, C, h, w]
+            latent_loss = latent_loss + F.mse_loss(z_pred, z_target)
             pred_img = model.decode_float(z_pred)
             target_img = frames_f[:, k + m]
             prev_img = frames_f[:, k + m - 1]
@@ -214,7 +237,7 @@ def compute_batch_losses(
 
 @torch.inference_mode()
 def evaluate_worldmodel_val(
-    model: LatentWorldModel,
+    model: TrainableWorldModel,
     val_store: FrameStore,
     wc: WorldModelConfig,
     device: torch.device,
@@ -286,6 +309,7 @@ def evaluate_worldmodel_val(
         angle_count: dict[str, int] = {name: 0 for name in model.spec.angle_fields}
 
         threshold = model.spec.success_threshold
+        use_head = bool(model.readout.use_success_head)
         for start in range(0, len(indices), chunk_size):
             idx = indices[start : start + chunk_size]
             fr = torch.from_numpy(val_store.frames[idx]).to(device).unsqueeze(1)  # [N, 1, H, W, 3]
@@ -293,6 +317,7 @@ def evaluate_worldmodel_val(
             read = model.read_task(z)
 
             pred_p = read["progress"].cpu().numpy()
+            pred_s = read["success_prob"].cpu().numpy() if "success_prob" in read else None
             true_p = val_store.progress[idx]
             ok_p = np.isfinite(true_p)
             if ok_p.any():
@@ -305,7 +330,7 @@ def evaluate_worldmodel_val(
                     high_abs_sum += float(np.abs(pred_p[hi] - true_p[hi]).sum())
                     high_count += int(hi.sum())
 
-                pred_ok = pred_p[ok_p] > threshold
+                pred_ok = (pred_s[ok_p] > 0.5) if pred_s is not None else (pred_p[ok_p] > threshold)
                 true_ok = true_p[ok_p] > threshold
                 tp += int(np.sum(pred_ok & true_ok))
                 fp += int(np.sum(pred_ok & ~true_ok))
@@ -359,6 +384,7 @@ def evaluate_worldmodel_val(
                 "high_progress_frames": high_count,
                 "high_progress_mae": high_abs_sum / high_count if high_count > 0 else None,
                 "success_threshold": threshold,
+                "success_source": "success_head" if use_head else "progress_threshold",
                 "success_agreement": success_acc,
                 "success_precision": precision,
                 "success_recall": recall,
@@ -402,8 +428,10 @@ def train_worldmodel(
         backend = meta.get("backend", cfg.worldmodel.backend)
     wc = cfg.worldmodel
     resolved_backend = backend or wc.backend
-    if resolved_backend != "latent":
-        raise NotFoundError(f"暂不支持名为 {resolved_backend} 的世界模型训练后端，目前支持：latent")
+    if resolved_backend not in ("latent", "diffusion"):
+        raise NotFoundError(
+            f"暂不支持名为 {resolved_backend} 的世界模型训练后端，目前支持：latent、diffusion"
+        )
     if name == "real":
         raise ConflictError("世界模型不能命名为 real（该名称保留给真实仿真器）")
     if _get_artifact_or_none(ws, name) is not None:
@@ -422,10 +450,15 @@ def train_worldmodel(
     val_store = FrameStore.from_dataset_entries(dataset.dir, val_entries)
     label_stats = _extract_label_stats(dataset)
     device = get_device()
-    model_params: dict[str, Any] = {key: getattr(wc, key) for key in LATENT_PARAMS}
+    param_keys = DIFFUSION_PARAMS if resolved_backend == "diffusion" else LATENT_PARAMS
+    model_params: dict[str, Any] = {key: getattr(wc, key) for key in param_keys}
 
     torch.manual_seed(derive_seed(cfg.seed, f"wm:{name}:init") % (2**31))
-    model = LatentWorldModel(spec, **model_params, label_stats=label_stats).to(device)
+    model: TrainableWorldModel
+    if resolved_backend == "diffusion":
+        model = DiffusionWorldModel(spec, **model_params, label_stats=label_stats).to(device)
+    else:
+        model = LatentWorldModel(spec, **model_params, label_stats=label_stats).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=wc.lr, weight_decay=wc.weight_decay)
     rng = make_rng(cfg.seed, f"wm:{name}:batches")
     n_params = sum(p.numel() for p in model.parameters())
@@ -487,7 +520,7 @@ def train_worldmodel(
             for group in optimizer.param_groups:
                 group["lr"] = _lr_at(step, wc.lr, wc.warmup, wc.steps)
 
-            losses = compute_batch_losses(model, batch, wc, device)
+            losses = compute_batch_losses(model, batch, wc, device, rng=rng)
             optimizer.zero_grad(set_to_none=True)
             losses["loss"].backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), wc.grad_clip)

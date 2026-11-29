@@ -544,6 +544,51 @@ def test_neural_worldmodel_in_jobs_teleop_compare_real_and_bench(tmp_path):
         ol_data = ol.json()
         assert ol_data["worldmodel"] == "wm-srv" and len(ol_data["curve"]) == ol_data["horizon"]
 
+        # v0.4：多模型对比接口（/api/compare_worldmodels）与单回合真实 vs 神经并排回放（/api/replay）
+        cmp_resp = client.get("/api/compare_worldmodels", params={"suite": "main"})
+        assert cmp_resp.status_code == 200
+        cmp_data = cmp_resp.json()
+        assert len(cmp_data["rows"]) == 1 and cmp_data["rows"][0]["worldmodel"] == "wm-srv"
+        assert cmp_data["rows"][0]["n_policies"] >= 1
+
+        rep_resp = client.get(
+            "/api/replay",
+            params={
+                "policy": "seek",
+                "worldmodel": "wm-srv",
+                "suite": "main",
+                "init_index": 0,
+                "max_steps": 6,
+            },
+        )
+        assert rep_resp.status_code == 200
+        rep_data = rep_resp.json()
+        assert rep_data["policy"] == "seek" and rep_data["worldmodel"] == "wm-srv"
+        assert len(rep_data["real_frames_b64"]) >= 2
+        assert rep_data["neural_frames_b64"] is not None
+        assert len(rep_data["neural_frames_b64"]) == len(rep_data["real_frames_b64"])
+        assert len(rep_data["real_progress"]) == len(rep_data["real_frames_b64"])
+
+        # v0.4：世界模型 LRU 缓存命中（两次构造共享同一只读权重对象）
+        import torch
+
+        from roboarena.sim import NeuralSim, build_simulator, clear_worldmodel_cache
+        from roboarena.tasks import get_task
+
+        clear_worldmodel_cache()
+        with Workspace(cfg.workspace.root) as ws_cache:
+            task_obj = get_task("toy")
+            s1 = build_simulator(ws_cache, task_obj, "wm-srv", device=torch.device("cpu"))
+            s2 = build_simulator(ws_cache, task_obj, "wm-srv", device=torch.device("cpu"))
+            assert isinstance(s1, NeuralSim) and isinstance(s2, NeuralSim)
+            assert s1.model is s2.model
+            s1.close()
+            s2.close()
+            clear_worldmodel_cache()
+            s3 = build_simulator(ws_cache, task_obj, "wm-srv", device=torch.device("cpu"))
+            assert isinstance(s3, NeuralSim) and s3.model is not s1.model
+            s3.close()
+
         # 2) WebSocket 遥操作：神经仿真器 + compare_real=true 并排双通道（通道 0 神经、通道 1 真实）
         with client.websocket_connect("/ws/teleop") as sock:
             sock.send_text(
@@ -598,3 +643,4 @@ def test_spa_static_hosting_and_openapi_export(tmp_path, monkeypatch):
     schema_text = export_openapi(tmp_path / "openapi.json")
     data = json.loads(schema_text)
     assert "/api/agreement" in data["paths"] and "/api/openloop" in data["paths"]
+    assert "/api/compare_worldmodels" in data["paths"] and "/api/replay" in data["paths"]

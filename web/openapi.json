@@ -444,6 +444,141 @@
         "title": "EpisodeOut",
         "type": "object"
       },
+      "EpisodeReplayOut": {
+        "properties": {
+          "init_index": {
+            "title": "Init Index",
+            "type": "integer"
+          },
+          "max_steps": {
+            "title": "Max Steps",
+            "type": "integer"
+          },
+          "neural_frames_b64": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Neural Frames B64"
+          },
+          "neural_max_progress": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Neural Max Progress"
+          },
+          "neural_progress": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Neural Progress"
+          },
+          "neural_steps": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Neural Steps"
+          },
+          "neural_success": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Neural Success"
+          },
+          "policy": {
+            "title": "Policy",
+            "type": "string"
+          },
+          "real_frames_b64": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Real Frames B64",
+            "type": "array"
+          },
+          "real_max_progress": {
+            "title": "Real Max Progress",
+            "type": "number"
+          },
+          "real_progress": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Real Progress",
+            "type": "array"
+          },
+          "real_steps": {
+            "title": "Real Steps",
+            "type": "integer"
+          },
+          "real_success": {
+            "title": "Real Success",
+            "type": "boolean"
+          },
+          "suite": {
+            "title": "Suite",
+            "type": "string"
+          },
+          "task": {
+            "title": "Task",
+            "type": "string"
+          },
+          "worldmodel": {
+            "title": "Worldmodel",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "suite",
+          "policy",
+          "worldmodel",
+          "init_index",
+          "max_steps",
+          "real_success",
+          "real_steps",
+          "real_max_progress",
+          "real_frames_b64",
+          "real_progress",
+          "neural_success",
+          "neural_steps",
+          "neural_max_progress",
+          "neural_frames_b64",
+          "neural_progress"
+        ],
+        "title": "EpisodeReplayOut",
+        "type": "object"
+      },
       "EvalEpisodesOut": {
         "properties": {
           "episodes": {
@@ -1457,6 +1592,192 @@
         ],
         "title": "VerdictOut",
         "type": "object"
+      },
+      "WorldModelCompareOut": {
+        "properties": {
+          "max_steps": {
+            "title": "Max Steps",
+            "type": "integer"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/WorldModelCompareRowOut"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "suite": {
+            "title": "Suite",
+            "type": "string"
+          },
+          "task": {
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "suite",
+          "max_steps",
+          "rows"
+        ],
+        "title": "WorldModelCompareOut",
+        "type": "object"
+      },
+      "WorldModelCompareRowOut": {
+        "properties": {
+          "backend": {
+            "title": "Backend",
+            "type": "string"
+          },
+          "context_frames": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Frames"
+          },
+          "n_policies": {
+            "title": "N Policies",
+            "type": "integer"
+          },
+          "progress_ci_high": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress Ci High"
+          },
+          "progress_ci_low": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress Ci Low"
+          },
+          "progress_mmrv": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress Mmrv"
+          },
+          "progress_rho": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress Rho"
+          },
+          "steps": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steps"
+          },
+          "success_mmrv": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Success Mmrv"
+          },
+          "success_rho": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Success Rho"
+          },
+          "trusted_horizon": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trusted Horizon"
+          },
+          "val_1step_mse": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Val 1Step Mse"
+          },
+          "val_progress_mae": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Val Progress Mae"
+          },
+          "worldmodel": {
+            "title": "Worldmodel",
+            "type": "string"
+          }
+        },
+        "required": [
+          "worldmodel",
+          "backend",
+          "steps",
+          "context_frames",
+          "val_1step_mse",
+          "val_progress_mae",
+          "n_policies",
+          "progress_rho",
+          "progress_ci_low",
+          "progress_ci_high",
+          "progress_mmrv",
+          "success_rho",
+          "success_mmrv",
+          "trusted_horizon"
+        ],
+        "title": "WorldModelCompareRowOut",
+        "type": "object"
       }
     }
   },
@@ -1713,6 +2034,90 @@
         "summary": "Api Chat Session",
         "tags": [
           "agent"
+        ]
+      }
+    },
+    "/api/compare_worldmodels": {
+      "get": {
+        "operationId": "api_compare_worldmodels_api_compare_worldmodels_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "suite",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Suite"
+            }
+          },
+          {
+            "in": "query",
+            "name": "task",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Task"
+            }
+          },
+          {
+            "in": "query",
+            "name": "max_steps",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Max Steps"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorldModelCompareOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Api Compare Worldmodels",
+        "tags": [
+          "platform"
         ]
       }
     },
@@ -2105,6 +2510,118 @@
           }
         },
         "summary": "Api Openloop",
+        "tags": [
+          "platform"
+        ]
+      }
+    },
+    "/api/replay": {
+      "get": {
+        "description": "在指定初始状态上运行单回合真实 vs 神经并排回放，返回逐帧 PNG（FR-U5）。",
+        "operationId": "api_replay_api_replay_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "policy",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+              "title": "Policy",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "worldmodel",
+            "required": false,
+            "schema": {
+              "default": "real",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+              "title": "Worldmodel",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "suite",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Suite"
+            }
+          },
+          {
+            "in": "query",
+            "name": "task",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Task"
+            }
+          },
+          {
+            "in": "query",
+            "name": "init_index",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Init Index",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "max_steps",
+            "required": false,
+            "schema": {
+              "default": 40,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Max Steps",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EpisodeReplayOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Api Replay",
         "tags": [
           "platform"
         ]

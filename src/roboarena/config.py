@@ -121,6 +121,10 @@ class WorldModelConfig:
     eval_every: int = 1000  # 每隔多少步评估验证集并保存续训检查点
     val_batches: int = 20  # 每次验证评估的批次数
     snapshots: list[int] = field(default_factory=list)  # 在这些步数另存并登记快照（供消融实验用）
+    latent_noise_std: float = 0.0  # 训练时向隐空间历史窗口注入的高斯噪声标准差，增强抗漂移能力（v0.4）
+    use_success_head: bool = False  # 判定头是否额外训练独立的二分类成功头（v0.4）
+    diffusion_steps: int = 20  # 仅对 diffusion 世界模型后端有效：训练加噪步数（FR-W5）
+    sample_steps: int = 4  # 仅对 diffusion 世界模型后端有效：DDIM 少步采样步数（FR-W5）
 
 
 @dataclass
@@ -264,7 +268,7 @@ class Config:
 
 LLM_BACKENDS = ("openai", "ollama")
 SERVE_AUTH_MODES = ("off", "on")
-WM_BACKENDS = ("latent",)
+WM_BACKENDS = ("latent", "diffusion")
 _NAME = re.compile(r"[A-Za-z0-9_-]+")
 
 
@@ -385,6 +389,12 @@ def _validate(cfg: Config) -> None:
         raise ConfigError("配置项 worldmodel.warmup 与 weight_decay 不能是负数")
     if not 0.0 <= wm.high_progress_prob <= 1.0:
         raise ConfigError(f"配置项 worldmodel.high_progress_prob 应在 [0, 1] 内：{wm.high_progress_prob}")
+    if wm.latent_noise_std < 0.0:
+        raise ConfigError(f"配置项 worldmodel.latent_noise_std 不能是负数：{wm.latent_noise_std}")
+    if wm.diffusion_steps <= 0 or wm.sample_steps <= 0 or wm.sample_steps > wm.diffusion_steps:
+        raise ConfigError(
+            f"配置项 worldmodel.sample_steps（{wm.sample_steps}）应在 1 到 diffusion_steps（{wm.diffusion_steps}）之间"
+        )
 
 
 def split_override(item: str) -> tuple[str, Any]:

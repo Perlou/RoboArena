@@ -336,3 +336,19 @@ def test_the_fixture_is_not_changed_by_tests_that_use_a_copy(fixture_root, ctx):
 
     with Workspace(fixture_root) as original:
         assert len(list_artifacts(original)) == 7
+
+
+def test_extended_worldmodel_tools_are_read_only_and_do_not_alter_frozen_tools(ctx):
+    from roboarena.agent.tools import EXTENDED_TOOLS, WORLDMODEL_TOOLS
+
+    # 冻结的 11 工具集保持原样；扩展工具集包含 3 个世界模型只读工具
+    assert len(TOOLS) == 11
+    assert set(WORLDMODEL_TOOLS) == {"list_worldmodels", "worldmodel_agreement", "worldmodel_openloop"}
+    assert all(t.access == "read" for t in WORLDMODEL_TOOLS.values())
+    assert len(EXTENDED_TOOLS) == 14
+
+    out = execute(ctx, "list_worldmodels", {}, tools=EXTENDED_TOOLS)
+    assert out == {"n_worldmodels": 0, "worldmodels": []}
+
+    err = execute(ctx, "worldmodel_agreement", {"worldmodel": "nope"}, tools=EXTENDED_TOOLS)
+    assert "error" in err

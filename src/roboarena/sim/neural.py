@@ -118,7 +118,10 @@ class NeuralSim:
             self._latents = torch.cat([self._latents[:, 1:], next_z.unsqueeze(1)], dim=1)
             frames = frames_t.cpu().numpy().astype(np.uint8)
             progress = read["progress"].clamp(0.0, 1.0).cpu().numpy().astype(np.float32)
-            success = progress > self.spec.success_threshold
+            if "success_prob" in read:
+                success = read["success_prob"].cpu().numpy().astype(np.float32) > 0.5
+            else:
+                success = progress > self.spec.success_threshold
             labels = {field: read[field].cpu().numpy().astype(np.float32) for field in self.spec.label_fields}
 
         return StepResult(frames=frames, progress=progress, success=success, labels=labels)

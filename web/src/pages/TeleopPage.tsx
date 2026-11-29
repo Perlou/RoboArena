@@ -2,42 +2,57 @@ import { useEffect, useState } from "react";
 import { fetchArtifacts, type ArtifactOut, type TaskOut } from "../api/client";
 import { TeleopCanvas } from "../components/TeleopCanvas";
 import { useTeleop } from "../components/useTeleop";
-import { formatNum } from "../components/chartMath";
+import { formatNum, pickDefaultWorldModel } from "../components/chartMath";
 
 interface Props {
   tasks: TaskOut[];
 }
 
-/** 遥操作页（FR-U3、FR-U4）：鼠标实时控制推杆，支持神经仿真器与真实仿真器并排对照。 */
+/** 遥操作页（FR-U3、FR-U4 + v0.4 十字准星与悬停跟随）：鼠标实时控制推杆，支持神经与真实仿真器并排对照。 */
 export function TeleopPage({ tasks }: Props) {
   const defaultTask = tasks[0]?.name ?? "pusht";
   const [worldmodels, setWorldmodels] = useState<ArtifactOut[]>([]);
   const [worldmodel, setWorldmodel] = useState<string>("real");
   const [compareReal, setCompareReal] = useState<boolean>(true);
+  const [hoverFollow, setHoverFollow] = useState<boolean>(false);
   const [initIndex, setInitIndex] = useState<string>("0");
+  const [lastAction, setLastAction] = useState<number[] | null>(null);
 
   const { state, start, stop, sendAction, reset } = useTeleop();
 
   useEffect(() => {
-    fetchArtifacts(defaultTask, "worldmodel")
+    const ctrl = new AbortController();
+    fetchArtifacts(defaultTask, "worldmodel", ctrl.signal)
       .then((wms) => {
         setWorldmodels(wms);
         if (wms.length > 0) {
-          setWorldmodel(wms[0].name);
+          setWorldmodel(pickDefaultWorldModel(wms));
         }
       })
       .catch(() => {
         // 令牌未配置时留空，启动时会提示
       });
+    return () => ctrl.abort();
   }, [defaultTask]);
 
   const handleStart = () => {
     const idx = initIndex.trim() === "" ? null : Number(initIndex);
+    setLastAction(null);
     start({
       worldmodel,
       compareReal: worldmodel !== "real" && compareReal,
       initIndex: idx !== null && Number.isFinite(idx) ? idx : null,
     });
+  };
+
+  const handleAction = (action: number[]) => {
+    setLastAction(action);
+    sendAction(action);
+  };
+
+  const handleReset = () => {
+    setLastAction(null);
+    reset();
   };
 
   const frameSize: [number, number] = state.ready?.frame ?? [96, 96];
@@ -66,6 +81,14 @@ export function TeleopPage({ tasks }: Props) {
           />
           并排对照真实仿真器（FR-U4）
         </label>
+        <label className="checkbox-label">
+          <input
+            type="checkbox"
+            checked={hoverFollow}
+            onChange={(e) => setHoverFollow(e.target.checked)}
+          />
+          悬停跟随（免按住拖动）
+        </label>
         <label>
           初始状态下标（留空随机）
           <input
@@ -83,7 +106,7 @@ export function TeleopPage({ tasks }: Props) {
           </button>
         ) : (
           <>
-            <button className="btn-secondary" onClick={reset}>
+            <button className="btn-secondary" onClick={handleReset}>
               重置回合
             </button>
             <button className="btn-danger" onClick={stop}>
@@ -111,7 +134,7 @@ export function TeleopPage({ tasks }: Props) {
         <div className="kpi-card">
           <div className="kpi-label">当前进度（{worldmodel}）</div>
           <div className="kpi-value">{state.stats ? formatNum(state.stats.progress) : "—"}</div>
-          <div className="kpi-sub">按住并拖动鼠标控制推杆</div>
+          <div className="kpi-sub">{hoverFollow ? "移动鼠标直接控制目标十字准星" : "按住并拖动鼠标控制推杆"}</div>
         </div>
         <div className="kpi-card">
           <div className="kpi-label">真实仿真器进度（对照）</div>
@@ -124,31 +147,38 @@ export function TeleopPage({ tasks }: Props) {
         {isNeural ? (
           <>
             <TeleopCanvas
-              label={`神经仿真器（${worldmodel}）— 在此画布拖动鼠标`}
+              label={`神经仿真器（${worldmodel}）— ${hoverFollow ? "移动鼠标控制" : "拖动鼠标控制"}`}
               imageUrl={state.neuralUrl}
               frameSize={frameSize}
               actionLow={state.ready?.action_low}
               actionHigh={state.ready?.action_high}
               interactive={state.status === "running"}
-              onAction={sendAction}
+              hoverFollow={hoverFollow}
+              targetAction={lastAction}
+              onAction={handleAction}
             />
             {compareReal && (
               <TeleopCanvas
                 label="真实仿真器（real，同动作对照）"
                 imageUrl={state.realUrl}
                 frameSize={frameSize}
+                actionLow={state.ready?.action_low}
+                actionHigh={state.ready?.action_high}
+                targetAction={lastAction}
               />
             )}
           </>
         ) : (
           <TeleopCanvas
-            label="真实仿真器（real）— 在此画布拖动鼠标"
+            label={`真实仿真器（real）— ${hoverFollow ? "移动鼠标控制" : "拖动鼠标控制"}`}
             imageUrl={state.realUrl}
             frameSize={frameSize}
             actionLow={state.ready?.action_low}
             actionHigh={state.ready?.action_high}
             interactive={state.status === "running"}
-            onAction={sendAction}
+            hoverFollow={hoverFollow}
+            targetAction={lastAction}
+            onAction={handleAction}
           />
         )}
       </section>

@@ -14,9 +14,17 @@ export type PolicyPointOut = components["schemas"]["PolicyPointOut"];
 export type MetricAgreementOut = components["schemas"]["MetricAgreementOut"];
 export type OpenLoopOut = components["schemas"]["OpenLoopOut"];
 export type OpenLoopPointOut = components["schemas"]["OpenLoopPointOut"];
+export type WorldModelCompareRowOut = components["schemas"]["WorldModelCompareRowOut"];
+export type WorldModelCompareOut = components["schemas"]["WorldModelCompareOut"];
+export type EpisodeReplayOut = components["schemas"]["EpisodeReplayOut"];
 export type JobOut = components["schemas"]["JobOut"];
 export type CreateEvalJobIn = components["schemas"]["CreateEvalJobIn"];
 export type ReadyOut = components["schemas"]["ReadyOut"];
+export type ChatRequestIn = components["schemas"]["ChatRequestIn"];
+export type ChatTurnOut = components["schemas"]["ChatTurnOut"];
+export type ChatSessionOut = components["schemas"]["ChatSessionOut"];
+export type ToolEventOut = components["schemas"]["ToolEventOut"];
+export type VerdictOut = components["schemas"]["VerdictOut"];
 
 const TOKEN_KEY = "roboarena_api_token";
 
@@ -51,6 +59,12 @@ export class ApiError extends Error {
     this.status = status;
     this.authRequired = status === 401 || status === 403;
   }
+}
+
+export function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException
+    ? err.name === "AbortError"
+    : err instanceof Error && err.name === "AbortError";
 }
 
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -89,25 +103,37 @@ function query(params: Record<string, string | number | undefined>): string {
   return s ? `?${s}` : "";
 }
 
-export const fetchReady = () => apiFetch<ReadyOut>("/api/health/ready");
-export const fetchTasks = () => apiFetch<TaskOut[]>("/api/tasks");
-export const fetchArtifacts = (task?: string, kind?: "policy" | "worldmodel") =>
-  apiFetch<ArtifactOut[]>(`/api/artifacts${query({ task, kind })}`);
-export const fetchSuites = (task?: string) => apiFetch<SuiteOut[]>(`/api/suites${query({ task })}`);
-export const fetchLeaderboard = (params: { task?: string; suite?: string; sim?: string }) =>
-  apiFetch<LeaderboardOut>(`/api/leaderboard${query(params)}`);
-export const fetchAgreement = (params: {
-  worldmodel: string;
-  task?: string;
-  suite?: string;
-  max_steps?: number;
-}) => apiFetch<AgreementOut>(`/api/agreement${query(params)}`);
-export const fetchOpenLoop = (params: {
-  worldmodel: string;
-  task?: string;
-  horizon?: number;
-  n_episodes?: number;
-}) => apiFetch<OpenLoopOut>(`/api/openloop${query(params)}`);
-export const fetchJobs = (limit = 20) => apiFetch<JobOut[]>(`/api/jobs${query({ limit })}`);
+export const fetchReady = (signal?: AbortSignal) => apiFetch<ReadyOut>("/api/health/ready", { signal });
+export const fetchTasks = (signal?: AbortSignal) => apiFetch<TaskOut[]>("/api/tasks", { signal });
+export const fetchArtifacts = (task?: string, kind?: "policy" | "worldmodel", signal?: AbortSignal) =>
+  apiFetch<ArtifactOut[]>(`/api/artifacts${query({ task, kind })}`, { signal });
+export const fetchSuites = (task?: string, signal?: AbortSignal) =>
+  apiFetch<SuiteOut[]>(`/api/suites${query({ task })}`, { signal });
+export const fetchLeaderboard = (
+  params: { task?: string; suite?: string; sim?: string },
+  signal?: AbortSignal
+) => apiFetch<LeaderboardOut>(`/api/leaderboard${query(params)}`, { signal });
+export const fetchAgreement = (
+  params: { worldmodel: string; task?: string; suite?: string; max_steps?: number },
+  signal?: AbortSignal
+) => apiFetch<AgreementOut>(`/api/agreement${query(params)}`, { signal });
+export const fetchCompareWorldModels = (
+  params: { task?: string; suite?: string; max_steps?: number },
+  signal?: AbortSignal
+) => apiFetch<WorldModelCompareOut>(`/api/compare_worldmodels${query(params)}`, { signal });
+export const fetchOpenLoop = (
+  params: { worldmodel: string; task?: string; horizon?: number; n_episodes?: number },
+  signal?: AbortSignal
+) => apiFetch<OpenLoopOut>(`/api/openloop${query(params)}`, { signal });
+export const fetchReplay = (
+  params: { policy: string; worldmodel?: string; task?: string; suite?: string; init_index?: number; max_steps?: number },
+  signal?: AbortSignal
+) => apiFetch<EpisodeReplayOut>(`/api/replay${query(params)}`, { signal });
+export const fetchJobs = (limit = 20, signal?: AbortSignal) =>
+  apiFetch<JobOut[]>(`/api/jobs${query({ limit })}`, { signal });
 export const submitEvalJob = (body: CreateEvalJobIn) =>
   apiFetch<JobOut>("/api/jobs", { method: "POST", body: JSON.stringify(body) });
+export const sendChat = (body: ChatRequestIn, signal?: AbortSignal) =>
+  apiFetch<ChatTurnOut>("/api/chat", { method: "POST", body: JSON.stringify(body), signal });
+export const fetchChatSession = (sessionId: string, signal?: AbortSignal) =>
+  apiFetch<ChatSessionOut>(`/api/chat/${encodeURIComponent(sessionId)}`, { signal });

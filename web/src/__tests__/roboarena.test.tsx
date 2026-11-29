@@ -5,13 +5,16 @@ import { AgreementScatterChart } from "../components/AgreementScatterChart";
 import { IntervalBarChart } from "../components/IntervalBarChart";
 import { OpenLoopLineChart } from "../components/OpenLoopLineChart";
 import {
+  actionToCanvasPoint,
   canvasPointToAction,
   computeFps,
   formatCi,
   formatNum,
   linearScale,
   parseBinaryFrame,
+  pickDefaultWorldModel,
 } from "../components/chartMath";
+import { ChatPage } from "../pages/ChatPage";
 import { buildTeleopSubprotocols } from "../components/useTeleop";
 
 describe("chartMath 与遥操作协议工具函数", () => {
@@ -47,6 +50,25 @@ describe("chartMath 与遥操作协议工具函数", () => {
     expect(formatCi([null, 0.5])).toBe("—");
     expect(buildTeleopSubprotocols("ra_abc")).toEqual(["bearer.ra_abc"]);
     expect(buildTeleopSubprotocols("   ")).toBeUndefined();
+  });
+
+  it("pickDefaultWorldModel 优先非快照世界模型，actionToCanvasPoint 精确逆映射坐标", () => {
+    expect(pickDefaultWorldModel([])).toBe("");
+    expect(
+      pickDefaultWorldModel([{ name: "wm-latent-step1000" }, { name: "wm-latent" }, { name: "wm-k1" }])
+    ).toBe("wm-latent");
+    expect(pickDefaultWorldModel([{ name: "wm-latent-step1000" }, { name: "wm-diff" }])).toBe("wm-diff");
+    expect(pickDefaultWorldModel([{ name: "wm-step1000" }, { name: "wm-step3000" }])).toBe("wm-step3000");
+
+    expect(actionToCanvasPoint([256, 512], 288, 288, [0, 0], [512, 512])).toEqual({ x: 144, y: 288 });
+  });
+});
+
+describe("智能助手页面基础渲染", () => {
+  it("渲染快捷提问与输入框", () => {
+    render(<ChatPage onAuthError={() => {}} />);
+    expect(screen.getByText(/平台智能助手/)).toBeTruthy();
+    expect(screen.getByText(/列出当前已登记的世界模型/)).toBeTruthy();
   });
 });
 

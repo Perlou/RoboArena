@@ -1,5 +1,5 @@
 /**
- * 图表坐标变换、遥操作鼠标映射、二进制帧解析与帧率统计（纯函数，带 Vitest 单元测试）。
+ * 图表坐标变换、遥操作鼠标映射、默认模型选择、二进制帧解析与帧率统计（纯函数，带 Vitest 单元测试）。
  */
 
 export function clamp(v: number, lo: number, hi: number): number {
@@ -42,6 +42,33 @@ export function canvasPointToAction(
     const norm = idx === 0 ? nx : idx === 1 ? ny : 0.5;
     return lo + norm * (hi - lo);
   });
+}
+
+/** 将动作向量映射回画布像素坐标，用于绘制目标十字准星（v0.4）。 */
+export function actionToCanvasPoint(
+  action: readonly number[],
+  width: number,
+  height: number,
+  actionLow: readonly number[],
+  actionHigh: readonly number[]
+): { x: number; y: number } {
+  const x = linearScale(action[0] ?? 0, actionLow[0] ?? 0, actionHigh[0] ?? 1, 0, width);
+  const y = linearScale(action[1] ?? 0, actionLow[1] ?? 0, actionHigh[1] ?? 1, 0, height);
+  return { x, y };
+}
+
+/** 从世界模型列表中挑选默认展示项：优先非训练中途快照（不含 -step）的最新模型（v0.4）。 */
+export function pickDefaultWorldModel(items: readonly { name: string }[]): string {
+  if (items.length === 0) {
+    return "";
+  }
+  const nonSnapshots = items.filter((w) => !/-step\d+$/i.test(w.name));
+  if (nonSnapshots.length > 0) {
+    // 优先正式基线 wm-latent 或最新登记的非快照模型
+    const preferred = nonSnapshots.find((w) => w.name === "wm-latent") ?? nonSnapshots[nonSnapshots.length - 1];
+    return preferred.name;
+  }
+  return items[items.length - 1].name;
 }
 
 /** 解析后端遥操作二进制帧：第 0 字节为通道号（0 神经，1 真实），后续为 PNG 字节流。 */
