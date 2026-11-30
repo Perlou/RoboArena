@@ -32,7 +32,8 @@ export function AgreementPage({ tasks, onAuthError }: Props) {
   const [wm, setWm] = useState<string>("");
   const [maxSteps, setMaxSteps] = useState<string>("20");
   const [metric, setMetric] = useState<"max_progress" | "success_rate">("max_progress");
-  const [olMode, setOlMode] = useState<"mse" | "progress_mae">("mse");
+  const [olMode, setOlMode] = useState<"mse" | "progress_mae" | "cycle_drift">("mse");
+  const [olHorizon, setOlHorizon] = useState<number>(50);
   const [agreement, setAgreement] = useState<AgreementOut | null>(null);
   const [openloop, setOpenloop] = useState<OpenLoopOut | null>(null);
   const [compare, setCompare] = useState<WorldModelCompareOut | null>(null);
@@ -101,7 +102,7 @@ export function AgreementPage({ tasks, onAuthError }: Props) {
         if (!ctrl.signal.aborted) setLoadingAgr(false);
       });
 
-    fetchOpenLoop({ worldmodel: wm, task, horizon: 50, n_episodes: 32 }, ctrl.signal)
+    fetchOpenLoop({ worldmodel: wm, task, horizon: olHorizon, n_episodes: 32 }, ctrl.signal)
       .then(setOpenloop)
       .catch((e) => {
         if (isAbortError(e)) return;
@@ -112,15 +113,15 @@ export function AgreementPage({ tasks, onAuthError }: Props) {
       });
 
     return () => ctrl.abort();
-  }, [wm, task, suite, maxSteps, handleErr]);
+  }, [wm, task, suite, maxSteps, olHorizon, handleErr]);
 
   const activeMetric = agreement ? (metric === "success_rate" ? agreement.success_rate : agreement.max_progress) : null;
 
   return (
     <div className="page-stack">
-      <section className="card controls-row">
+      <section className="card controls-card controls-row">
         <label>
-          任务
+          任务环境
           <select value={task} onChange={(e) => setTask(e.target.value)}>
             {tasks.map((t) => (
               <option key={t.name} value={t.name}>
@@ -156,6 +157,7 @@ export function AgreementPage({ tasks, onAuthError }: Props) {
             <option value="20">20 步</option>
             <option value="50">50 步</option>
             <option value="100">100 步</option>
+            <option value="150">150 步</option>
             <option value="300">300 步</option>
           </select>
         </label>
@@ -222,6 +224,21 @@ export function AgreementPage({ tasks, onAuthError }: Props) {
               >
                 进度 MAE
               </button>
+              <button
+                className={olMode === "cycle_drift" ? "btn-primary" : "btn-secondary"}
+                onClick={() => setOlMode("cycle_drift")}
+              >
+                循环漂移
+              </button>
+              <select
+                aria-label="开环视野"
+                value={olHorizon}
+                onChange={(e) => setOlHorizon(Number(e.target.value))}
+                style={{ width: 88 }}
+              >
+                <option value={50}>50 步</option>
+                <option value={100}>100 步</option>
+              </select>
             </div>
           </div>
           {loadingOl ? (
@@ -248,6 +265,7 @@ export function AgreementPage({ tasks, onAuthError }: Props) {
                 <th>验证 1-step MSE</th>
                 <th>进度 Spearman ρ（95% CI）</th>
                 <th>进度 MMRV</th>
+                <th>成功率 ρ</th>
                 <th>可信视野</th>
               </tr>
             </thead>
@@ -261,17 +279,39 @@ export function AgreementPage({ tasks, onAuthError }: Props) {
                   <td>
                     <code>{r.worldmodel}</code>
                   </td>
-                  <td>{r.backend}</td>
+                  <td>
+                    <span className={`backend-tag ${r.backend}`}>{r.backend}</span>
+                  </td>
                   <td>
                     {r.steps ?? "—"} / {r.context_frames ?? "—"}
                   </td>
                   <td>{formatNum(r.val_1step_mse, 6)}</td>
                   <td>
-                    {r.n_policies > 0
-                      ? `${formatNum(r.progress_rho)} ${formatCi([r.progress_ci_low, r.progress_ci_high])}`
-                      : "未评测"}
+                    {r.n_policies > 0 ? (
+                      <>
+                        <span
+                          className={
+                            r.progress_rho !== null ? (r.progress_rho >= 0.4 ? "rho-pos" : r.progress_rho < 0 ? "rho-neg" : "") : ""
+                          }
+                        >
+                          {formatNum(r.progress_rho)}
+                        </span>{" "}
+                        <span className="muted">{formatCi([r.progress_ci_low, r.progress_ci_high])}</span>
+                      </>
+                    ) : (
+                      "未评测"
+                    )}
                   </td>
                   <td>{formatNum(r.progress_mmrv, 4)}</td>
+                  <td>
+                    <span
+                      className={
+                        r.success_rho !== null ? (r.success_rho >= 0.4 ? "rho-pos" : r.success_rho < 0 ? "rho-neg" : "") : ""
+                      }
+                    >
+                      {formatNum(r.success_rho)}
+                    </span>
+                  </td>
                   <td>{r.trusted_horizon !== null ? `${r.trusted_horizon} 步` : "—"}</td>
                 </tr>
               ))}

@@ -515,6 +515,8 @@ export interface components {
             init_index: number;
             /** Max Steps */
             max_steps: number;
+            /** Neural Drift */
+            neural_drift?: number[] | null;
             /** Neural Frames B64 */
             neural_frames_b64: string[] | null;
             /** Neural Max Progress */
@@ -702,12 +704,16 @@ export interface components {
             copy_init_psnr: number;
             /** Copy Prev Mse */
             copy_prev_mse: number;
+            /** Cycle Drift */
+            cycle_drift?: number | null;
             /** Mse */
             mse: number;
             /** Progress Mae */
             progress_mae: number | null;
             /** Psnr */
             psnr: number;
+            /** State Mae */
+            state_mae?: number | null;
             /** Step */
             step: number;
         };

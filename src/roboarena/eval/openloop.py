@@ -44,6 +44,8 @@ class OpenLoopPoint:
     copy_init_psnr: float
     copy_prev_mse: float
     progress_mae: float | None
+    cycle_drift: float | None = None  # 无监督循环一致性漂移分 RMSE(z_pred, encode(decode(z_pred)))（v0.5）
+    state_mae: float | None = None  # 归一化状态标签平均误差（v0.5）
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -54,6 +56,8 @@ class OpenLoopPoint:
             "copy_init_psnr": round(self.copy_init_psnr, 3),
             "copy_prev_mse": round(self.copy_prev_mse, 6),
             "progress_mae": round(self.progress_mae, 5) if self.progress_mae is not None else None,
+            "cycle_drift": round(self.cycle_drift, 5) if self.cycle_drift is not None else None,
+            "state_mae": round(self.state_mae, 5) if self.state_mae is not None else None,
         }
 
 
@@ -114,6 +118,8 @@ class OpenLoopReport:
                     copy_init_psnr=float(p["copy_init_psnr"]),
                     copy_prev_mse=float(p["copy_prev_mse"]),
                     progress_mae=float(p["progress_mae"]) if p["progress_mae"] is not None else None,
+                    cycle_drift=float(p["cycle_drift"]) if p.get("cycle_drift") is not None else None,
+                    state_mae=float(p["state_mae"]) if p.get("state_mae") is not None else None,
                 )
                 for p in data["curve"]
             ),
@@ -201,6 +207,12 @@ def run_openloop(
     true_frames = np.stack([ep.frames[: horizon + 1] for ep in episodes])  # uint8
     true_actions = np.stack([ep.actions[:horizon] for ep in episodes]).astype(np.float32)
     true_progress = np.stack([ep.progress[: horizon + 1] for ep in episodes]).astype(np.float32)
+    true_labels = {
+        name: np.stack([ep.labels[name][: horizon + 1] for ep in episodes]).astype(np.float32)
+        for name in spec.label_fields
+        if all(name in ep.labels for ep in episodes)
+    }
+    label_stats = dataset.manifest.get("stats", {})
     true_f = true_frames.astype(np.float32) / 255.0
 
     curve: list[OpenLoopPoint] = []
@@ -221,7 +233,12 @@ def run_openloop(
             next_z = model.predict(z_win, a_win)
             z_win = torch.cat([z_win[:, 1:], next_z.unsqueeze(1)], dim=1)
 
-            pred_u8 = model.decode(next_z).cpu().numpy()  # [B, H, W, 3]
+            pred_t = model.decode(next_z)  # [B, H, W, 3] uint8
+            re_z = model.encode(pred_t.unsqueeze(1))[:, 0]
+            reduce_dims = tuple(range(1, next_z.ndim))
+            cycle_drift = float(torch.sqrt(torch.mean((next_z - re_z) ** 2, dim=reduce_dims)).mean().item())
+
+            pred_u8 = pred_t.cpu().numpy()
             pred_f = pred_u8.astype(np.float32) / 255.0
             gt_f = true_f[:, t + 1]
 
@@ -229,10 +246,34 @@ def run_openloop(
             copy_init_mse = float(np.mean((true_f[:, 0] - gt_f) ** 2))
             copy_prev_mse = float(np.mean((true_f[:, t] - gt_f) ** 2))
 
-            pred_p = model.read_task(next_z)["progress"].clamp(0.0, 1.0).cpu().numpy()
+            read = model.read_task(next_z)
+            pred_p = read["progress"].clamp(0.0, 1.0).cpu().numpy()
             gt_p = true_progress[:, t + 1]
             ok_p = np.isfinite(gt_p)
             prog_mae = float(np.mean(np.abs(pred_p[ok_p] - gt_p[ok_p]))) if ok_p.any() else None
+
+            # 计算归一化状态标签综合 MAE（线性维按训练集 std 归一，角度维用圆周弧度误差）
+            state_errs: list[float] = []
+            for name, gt_arr in true_labels.items():
+                if name not in read:
+                    continue
+                pred_l = read[name].cpu().numpy()
+                gt_l = gt_arr[:, t + 1]
+                ang_set = set(spec.angle_fields.get(name, ()))
+                stat = label_stats.get(f"labels.{name}", {})
+                stds = stat.get("std") if isinstance(stat, dict) else None
+                for col in range(gt_l.shape[1]):
+                    ok_c = np.isfinite(gt_l[:, col])
+                    if not ok_c.any():
+                        continue
+                    if col in ang_set:
+                        d = pred_l[ok_c, col] - gt_l[ok_c, col]
+                        err = float(np.mean(np.abs(np.arctan2(np.sin(d), np.cos(d)))))
+                    else:
+                        scale = max(float(stds[col]), 1e-3) if stds and col < len(stds) else 1.0
+                        err = float(np.mean(np.abs(pred_l[ok_c, col] - gt_l[ok_c, col]) / scale))
+                    state_errs.append(err)
+            state_mae = float(np.mean(state_errs)) if state_errs else None
 
             curve.append(
                 OpenLoopPoint(
@@ -243,6 +284,8 @@ def run_openloop(
                     copy_init_psnr=_psnr_from_mse(copy_init_mse),
                     copy_prev_mse=copy_prev_mse,
                     progress_mae=prog_mae,
+                    cycle_drift=cycle_drift,
+                    state_mae=state_mae,
                 )
             )
 

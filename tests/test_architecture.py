@@ -37,12 +37,13 @@ THIRD_PARTY = {
     "prometheus_client": "serve/",
     "gym_pusht": "tasks/pusht/",
     "gymnasium": "tasks/pusht/",
+    "mujoco": "tasks/armpush/",
     "httpx": "llm/",
     "transformers": "tune/",
     "peft": "tune/",
 }
 # 某个任务专有的名字，不许出现在与任务无关的模块里
-TASK_WORDS = ("coverage", "pusht", "block_pose")
+TASK_WORDS = ("coverage", "pusht", "block_pose", "armpush")
 TASK_AGNOSTIC = ("data", "policies", "worldmodel", "sim", "eval", "llm", "agent", "aieval", "tune", "serve")
 
 

@@ -11,17 +11,20 @@ import torch
 
 from roboarena.cli import main
 from roboarena.config import load_config
-from roboarena.core.errors import ConflictError, NotFoundError
+from roboarena.core.errors import ConfigError, ConflictError, NotFoundError
 from roboarena.data.dataset import build_dataset
 from roboarena.eval import service
+from roboarena.eval.openloop import run_openloop
+from roboarena.eval.replay import replay_episode
 from roboarena.store.registry import checkpoint_path, delete_artifact, get_artifact, register_artifact
 from roboarena.store.runs import read_metrics
 from roboarena.store.workspace import Workspace
 from roboarena.tasks import get_task
 from roboarena.tasks.api import TaskSpec
 from roboarena.worldmodel import build_worldmodel, list_worldmodel_backends
+from roboarena.worldmodel.hybrid import HybridWorldModel
 from roboarena.worldmodel.latent import LatentWorldModel
-from roboarena.worldmodel.train import train_worldmodel
+from roboarena.worldmodel.train import compute_batch_losses, train_worldmodel
 
 from .conftest import QUICK
 
@@ -32,7 +35,7 @@ def _quick_cfg(tmp_path: Path, *extra: str):
 
 def test_worldmodel_registry_lists_latent():
     backends = list_worldmodel_backends()
-    assert "latent" in backends and "diffusion" in backends
+    assert {"latent", "diffusion", "hybrid"} <= set(backends)
     with pytest.raises(NotFoundError, match="世界模型后端"):
         build_worldmodel(
             "nope",
@@ -289,3 +292,159 @@ def test_diffusion_worldmodel_training_with_noise_success_head_and_cpu_resume(tm
     assert set(state_a) == set(state_b)
     for k in state_a:
         assert torch.equal(state_a[k], state_b[k]), f"diffusion 参数 {k} 在续训后不一致"
+
+
+def test_latent_bound_and_dynamics_readout_gradient(tmp_path):
+    """V5-W1：latent_bound 约束隐状态范围，且 dynamics_readout_weight > 0 时 readout 梯度反传给动力学。"""
+    spec = get_task("toy").spec
+    torch.manual_seed(0)
+    model = LatentWorldModel(
+        spec,
+        context_frames=2,
+        latent_channels=8,
+        ae_width=8,
+        d_model=16,
+        n_heads=2,
+        n_layers=1,
+        readout_hidden=16,
+        latent_bound=4.0,
+    )
+    # 即使喂入超大隐状态，输出也严格落在 (-4, 4) 内
+    huge_z = torch.full((2, 2, 8, 8, 8), 50.0, dtype=torch.float32)
+    acts = torch.zeros((2, 2, spec.action_dim), dtype=torch.float32)
+    out_z = model.predict(huge_z, acts)
+    assert float(out_z.abs().max().item()) <= 4.0
+
+    # 仅保留 dynamics_readout_weight，其余损失置零，验证动力学参数仍收到非零梯度
+    cfg = _quick_cfg(
+        tmp_path,
+        "worldmodel.recon_weight=0.0",
+        "worldmodel.latent_weight=0.0",
+        "worldmodel.pixel_weight=0.0",
+        "worldmodel.readout_weight=1.0",
+        "worldmodel.dynamics_readout_weight=1.0",
+    )
+    with Workspace(cfg.workspace.root) as ws:
+        ds = build_dataset(ws, cfg)
+        from roboarena.data.frames import FrameStore
+
+        store = FrameStore.from_dataset_entries(ds.dir, ds.entries("train"))
+        batch = store.worldmodel_batch(np.random.default_rng(0), 4, 2, 2)
+    # 仅测试 dynamics 收到梯度（先把 readout 零梯度确认后反传）
+    model.zero_grad()
+    losses = compute_batch_losses(model, batch, cfg.worldmodel, torch.device("cpu"))
+    losses["loss"].backward()
+    dyn_grad_norm = sum(
+        float(p.grad.abs().sum().item()) for p in model.dynamics.parameters() if p.grad is not None
+    )
+    assert dyn_grad_norm > 0.0
+
+
+def test_two_stage_latent_and_flow_diffusion_training(tmp_path):
+    """V5-W1 + V5-W2：两阶段预编码训练、课程展开、EMA 与 Rectified Flow 扩散端到端走通。"""
+    cfg_lat = _quick_cfg(
+        tmp_path,
+        "worldmodel.two_stage=true",
+        "worldmodel.stage1_steps=4",
+        "worldmodel.steps=10",
+        "worldmodel.eval_every=5",
+        "worldmodel.log_every=5",
+        "worldmodel.rollout_schedule=[2,4]",
+        "worldmodel.scheduled_sampling_max=0.3",
+        "worldmodel.dynamics_readout_weight=0.5",
+        "worldmodel.latent_bound=4.0",
+        "worldmodel.ema=0.95",
+        "worldmodel.use_success_head=true",
+    )
+    with Workspace(cfg_lat.workspace.root) as ws:
+        build_dataset(ws, cfg_lat)
+        art_lat = train_worldmodel(ws, cfg_lat, "wm-lat-v2")
+        assert art_lat.params["latent_bound"] == 4.0
+
+        cfg_flow = load_config(
+            QUICK,
+            [
+                f'workspace.root="{tmp_path / "ws"}"',
+                'worldmodel.backend="diffusion"',
+                'worldmodel.diffusion_init="flow"',
+                "worldmodel.two_stage=true",
+                "worldmodel.stage1_steps=4",
+                "worldmodel.steps=10",
+                "worldmodel.eval_every=5",
+                "worldmodel.log_every=5",
+                "worldmodel.diffusion_steps=8",
+                "worldmodel.sample_steps=3",
+                "worldmodel.latent_bound=4.0",
+                "worldmodel.ema=0.95",
+            ],
+        )
+        art_flow = train_worldmodel(ws, cfg_flow, "wm-flow-v2")
+        assert art_flow.backend == "diffusion" and art_flow.params["diffusion_init"] == "flow"
+        loaded = build_worldmodel(
+            art_flow.backend, get_task("toy").spec, art_flow.params, checkpoint_path(ws, art_flow)
+        )
+        assert loaded.context_frames == cfg_flow.worldmodel.context_frames
+
+
+def test_hybrid_worldmodel_training_openloop_drift_and_replay(tmp_path):
+    """V5-W3 + V5-E1 + V5-E2：hybrid 后端两阶段训练、长开环漂移/状态误差与并排回放漂移分。"""
+    # 无 label_fields 的任务拒绝构造 hybrid
+    no_label_spec = TaskSpec(
+        "nolabel", (32, 32, 3), np.zeros(2, np.float32), np.ones(2, np.float32), 10.0, 10
+    )
+    with pytest.raises(ConfigError, match="label_fields"):
+        HybridWorldModel(no_label_spec)
+
+    # 含角度字段的任务验证 SO(2) 旋转更新单位圆不变性
+    ang_spec = TaskSpec(
+        "ang_hybrid",
+        (32, 32, 3),
+        np.zeros(2, np.float32),
+        np.ones(2, np.float32),
+        10.0,
+        10,
+        label_fields={"pose": 3},
+        angle_fields={"pose": (2,)},
+    )
+    h_ang = HybridWorldModel(
+        ang_spec, context_frames=2, ae_width=8, appearance_dim=16, state_hidden=32, state_layers=1
+    )
+    h_ang.eval()
+    z_in = h_ang.encode(torch.zeros((2, 2, 32, 32, 3), dtype=torch.uint8))
+    z_out = h_ang.predict(z_in, torch.zeros((2, 2, 2), dtype=torch.float32))
+    s_out, _ = h_ang.split_latent(z_out)
+    # 角度分量 (sin, cos) 模长严格等于 1
+    sin_c = s_out[:, 2]
+    cos_c = s_out[:, 3]
+    assert torch.allclose(sin_c**2 + cos_c**2, torch.ones(2), atol=1e-5)
+
+    cfg = _quick_cfg(
+        tmp_path,
+        'worldmodel.backend="hybrid"',
+        "worldmodel.stage1_steps=8",
+        "worldmodel.steps=20",
+        "worldmodel.eval_every=10",
+        "worldmodel.log_every=5",
+        "worldmodel.rollout_schedule=[2,4]",
+        "worldmodel.appearance_dim=32",
+        "worldmodel.state_hidden=64",
+        "worldmodel.state_layers=2",
+        "worldmodel.use_success_head=true",
+        "worldmodel.ema=0.95",
+    )
+    with Workspace(cfg.workspace.root) as ws:
+        build_dataset(ws, cfg)
+        service.create_suite(ws, cfg)
+        register_artifact(ws, task="toy", name="seek", kind="policy", backend="toy_seek", params={})
+        art = train_worldmodel(ws, cfg, "wm-hybrid-toy")
+        assert art.backend == "hybrid"
+
+        ol = run_openloop(ws, cfg, "wm-hybrid-toy", horizon=6, n_episodes=4, force=True)
+        assert len(ol.curve) == 6
+        assert all(p.cycle_drift is not None and p.cycle_drift >= 0.0 for p in ol.curve)
+        assert all(p.state_mae is not None and p.state_mae >= 0.0 for p in ol.curve)
+
+        rep = replay_episode(ws, cfg, "seek", "wm-hybrid-toy", init_index=0, max_steps=6)
+        assert rep.neural_drift is not None
+        assert len(rep.neural_drift) == len(rep.real_frames)
+        assert rep.neural_drift[0] == 0.0

@@ -112,6 +112,8 @@ class OpenLoopPointOut(BaseModel):
     copy_init_psnr: float
     copy_prev_mse: float
     progress_mae: float | None
+    cycle_drift: float | None = None
+    state_mae: float | None = None
 
 
 class OpenLoopOut(BaseModel):
@@ -171,6 +173,7 @@ class EpisodeReplayOut(BaseModel):
     neural_max_progress: float | None
     neural_frames_b64: list[str] | None
     neural_progress: list[float] | None
+    neural_drift: list[float] | None = None
 
 
 class MetricPointOut(BaseModel):

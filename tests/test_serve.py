@@ -550,6 +550,7 @@ def test_neural_worldmodel_in_jobs_teleop_compare_real_and_bench(tmp_path):
         cmp_data = cmp_resp.json()
         assert len(cmp_data["rows"]) == 1 and cmp_data["rows"][0]["worldmodel"] == "wm-srv"
         assert cmp_data["rows"][0]["n_policies"] >= 1
+        assert cmp_data["rows"][0]["trusted_horizon"] is not None
 
         rep_resp = client.get(
             "/api/replay",

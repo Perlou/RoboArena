@@ -1,0 +1,102 @@
+<mujoco model="roboarena_armpush">
+  <compiler angle="radian" coordinate="local" inertiafromgeom="true"/>
+  <option timestep="0.005" gravity="0 0 -9.81" integrator="implicitfast" cone="elliptic"/>
+
+  <visual>
+    <global offwidth="256" offheight="256"/>
+    <headlight ambient="0.22 0.24 0.28" diffuse="0.32 0.32 0.35" specular="0.12 0.12 0.15"/>
+    <rgba haze="0.88 0.92 0.97 1"/>
+    <quality shadowsize="1024"/>
+    <map znear="0.05" zfar="5.0"/>
+  </visual>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.84 0.89 0.96" rgb2="0.18 0.24 0.36" width="256" height="256"/>
+    <texture name="table_tex" type="2d" builtin="checker" width="512" height="512"
+             rgb1="0.78 0.82 0.88" rgb2="0.68 0.73 0.80" mark="edge" markrgb="0.58 0.63 0.72"/>
+    <material name="table_mat" texture="table_tex" texrepeat="6 6" reflectance="0.04" shininess="0.25"/>
+    <material name="rail_mat" rgba="0.28 0.33 0.42 1" specular="0.6" shininess="0.5"/>
+    <material name="arm_mat" rgba="0.18 0.44 0.88 1" specular="0.5" shininess="0.6"/>
+    <material name="tip_mat" rgba="0.86 0.22 0.26 1" specular="0.4" shininess="0.5"/>
+    <material name="block_mat" rgba="0.94 0.52 0.14 1" specular="0.35" shininess="0.4"/>
+    <material name="block_mark_mat" rgba="0.98 0.98 0.99 1" specular="0.2" shininess="0.3"/>
+    <material name="goal_mat" rgba="0.09 0.72 0.44 0.92" specular="0.2" shininess="0.3"/>
+    <material name="goal_center_mat" rgba="0.88 0.99 0.94 0.95" specular="0.2" shininess="0.3"/>
+    <material name="wall_mat" rgba="0.68 0.73 0.80 1" specular="0.2" shininess="0.2"/>
+  </asset>
+
+  <worldbody>
+    <!-- 双方向光，提供清晰 3D 立体阴影与高光 -->
+    <light name="key_light" pos="0.35 -0.40 0.95" dir="-0.32 0.35 -0.88"
+           diffuse="0.82 0.82 0.80" specular="0.25 0.25 0.25" castshadow="true"/>
+    <light name="fill_light" pos="-0.45 0.35 0.80" dir="0.42 -0.30 -0.85"
+           diffuse="0.35 0.38 0.44" specular="0.08 0.08 0.10" castshadow="false"/>
+
+    <!-- 斜俯视透视相机：一眼看清 3D 机械臂滑轨、推杆、刚体木块与目标圆盘 -->
+    <camera name="main_cam" pos="0.0 -0.50 0.52" xyaxes="1 0 0 0 0.72 0.69" fovy="45"/>
+
+    <!-- 3D 工作台面与四周护栏 -->
+    <geom name="table_top" type="box" pos="0 0 -0.02" size="0.42 0.42 0.02"
+          material="table_mat" friction="0.45 0.008 0.001" condim="3"/>
+    <geom name="wall_n" type="box" pos="0 0.31 0.018" size="0.32 0.012 0.018" material="wall_mat"/>
+    <geom name="wall_s" type="box" pos="0 -0.31 0.018" size="0.32 0.012 0.018" material="wall_mat"/>
+    <geom name="wall_e" type="box" pos="0.31 0 0.018" size="0.012 0.32 0.018" material="wall_mat"/>
+    <geom name="wall_w" type="box" pos="-0.31 0 0.018" size="0.012 0.32 0.018" material="wall_mat"/>
+
+    <!-- 静态龙门支架立柱（增强 3D 空间参照，无碰撞） -->
+    <geom name="post_nw" type="cylinder" pos="-0.31 0.31 0.14" size="0.012 0.14"
+          material="rail_mat" contype="0" conaffinity="0"/>
+    <geom name="post_ne" type="cylinder" pos="0.31 0.31 0.14" size="0.012 0.14"
+          material="rail_mat" contype="0" conaffinity="0"/>
+    <geom name="rail_n" type="box" pos="0 0.31 0.275" size="0.32 0.014 0.014"
+          material="rail_mat" contype="0" conaffinity="0"/>
+
+    <!-- 动态目标区（无碰撞 mocap 刚体，每回合按 InitState 摆放） -->
+    <body name="target" mocap="true" pos="0.12 0.12 0.002">
+      <geom name="target_ring" type="cylinder" size="0.046 0.002" material="goal_mat"
+            contype="0" conaffinity="0"/>
+      <geom name="target_dot" type="cylinder" pos="0 0 0.001" size="0.014 0.002" material="goal_center_mat"
+            contype="0" conaffinity="0"/>
+    </body>
+
+    <!-- 3-DOF 龙门位置伺服机械臂（带重力前馈补偿 gravcomp=1，细滑轨置顶零遮挡） -->
+    <body name="arm_x_carriage" pos="0 0 0" gravcomp="1">
+      <joint name="joint_x" type="slide" axis="1 0 0" range="-0.27 0.27" damping="18.0"/>
+      <geom name="gantry_bar" type="box" pos="0 0.08 0.31" size="0.008 0.24 0.008"
+            material="rail_mat" contype="0" conaffinity="0" mass="0.2"/>
+      <body name="arm_y_carriage" pos="0 0 0" gravcomp="1">
+        <joint name="joint_y" type="slide" axis="0 1 0" range="-0.27 0.27" damping="18.0"/>
+        <geom name="arm_shoulder" type="cylinder" pos="0 0 0.295" size="0.018 0.016"
+              material="arm_mat" contype="0" conaffinity="0" mass="0.15"/>
+        <body name="arm_ee" pos="0 0 0" gravcomp="1">
+          <joint name="joint_z" type="slide" axis="0 0 1" range="0.032 0.18" damping="20.0"/>
+          <!-- 伸缩竖杆（只做视觉展示，无碰撞） -->
+          <geom name="arm_rod" type="cylinder" pos="0 0 0.095" size="0.009 0.080"
+                material="arm_mat" contype="0" conaffinity="0" mass="0.05"/>
+          <geom name="arm_wrist" type="cylinder" pos="0 0 0.022" size="0.019 0.009"
+                material="arm_mat" contype="0" conaffinity="0" mass="0.05"/>
+          <!-- 真实物理碰撞推头（中心在 z，底部在 z - 0.020） -->
+          <geom name="ee_pusher" type="cylinder" pos="0 0 0" size="0.022 0.020"
+                material="tip_mat" friction="0.25 0.005 0.001" condim="3" mass="0.25"/>
+          <site name="ee_site" pos="0 0 0" size="0.006" rgba="1 1 1 0"/>
+        </body>
+      </body>
+    </body>
+
+    <!-- 6-DOF 刚体木块（真实重力、摩擦、碰撞滑动与绕 Z 轴旋转） -->
+    <body name="block" pos="0 0 0.025">
+      <freejoint name="block_free"/>
+      <geom name="block_body" type="box" size="0.032 0.032 0.025"
+            material="block_mat" friction="0.45 0.008 0.001" condim="3" mass="0.16"/>
+      <!-- 顶部白色朝向指示条（无碰撞，提供清晰朝向与 3D 视觉纹理） -->
+      <geom name="block_marker" type="box" pos="0.014 0 0.0255" size="0.014 0.008 0.002"
+            material="block_mark_mat" contype="0" conaffinity="0" mass="0.001"/>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <position name="act_x" joint="joint_x" kp="180" ctrllimited="true" ctrlrange="-0.26 0.26"/>
+    <position name="act_y" joint="joint_y" kp="180" ctrllimited="true" ctrlrange="-0.26 0.26"/>
+    <position name="act_z" joint="joint_z" kp="220" ctrllimited="true" ctrlrange="0.034 0.17"/>
+  </actuator>
+</mujoco>

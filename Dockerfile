@@ -12,10 +12,12 @@ FROM python:3.12-slim AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     UV_SYSTEM_PYTHON=1 \
+    MUJOCO_GL=osmesa \
     ROBOARENA_WEB_DIR=/app/web/dist
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libgl1 \
+    libosmesa6 \
     libglib2.0-0 \
     curl \
     && rm -rf /var/lib/apt/lists/*

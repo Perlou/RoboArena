@@ -28,7 +28,8 @@ from roboarena.worldmodel.latent import (
     _downsample_factor,
 )
 
-DIFFUSION_PARAMS = (*LATENT_PARAMS, "diffusion_steps", "sample_steps")
+DIFFUSION_PARAMS = (*LATENT_PARAMS, "diffusion_steps", "sample_steps", "diffusion_init")
+_FIXED_NOISE_SEED = 20260501
 
 
 def _cosine_alpha_bar(steps: int) -> Tensor:
@@ -142,8 +143,10 @@ class DiffusionWorldModel(nn.Module):
         n_layers: int = 3,
         readout_hidden: int = 128,
         use_success_head: bool = False,
+        latent_bound: float = 0.0,
         diffusion_steps: int = 20,
         sample_steps: int = 4,
+        diffusion_init: str = "zeros",
         label_stats: Mapping[str, Mapping[str, list[float]]] | None = None,
     ) -> None:
         super().__init__()
@@ -155,6 +158,8 @@ class DiffusionWorldModel(nn.Module):
             )
         if not 1 <= sample_steps <= diffusion_steps:
             raise ConfigError(f"sample_steps={sample_steps} 应在 1 到 diffusion_steps={diffusion_steps} 之间")
+        if diffusion_init not in ("zeros", "fixed_noise", "flow"):
+            raise ConfigError(f"不支持的 diffusion_init={diffusion_init!r}，应为 zeros、fixed_noise 或 flow")
 
         self.spec = spec
         self.context_frames = context_frames
@@ -162,8 +167,10 @@ class DiffusionWorldModel(nn.Module):
         self.grid_h = h_img // downsample
         self.grid_w = w_img // downsample
         self.latent_channels = latent_channels
+        self.latent_bound = float(latent_bound)
         self.diffusion_steps = diffusion_steps
         self.sample_steps = sample_steps
+        self.diffusion_init = diffusion_init
 
         self.encoder = ConvEncoder(ae_width, latent_channels, downsample)
         self.decoder = ConvDecoder(latent_channels, ae_width, downsample)
@@ -188,6 +195,15 @@ class DiffusionWorldModel(nn.Module):
         self.register_buffer("action_low", torch.as_tensor(spec.action_low, dtype=torch.float32))
         self.register_buffer("action_high", torch.as_tensor(spec.action_high, dtype=torch.float32))
         self.register_buffer("alphas_bar", _cosine_alpha_bar(diffusion_steps))
+        # 仅在新模式注册固定噪底，保持 diffusion_init="zeros" 与 v0.4 检查点 state_dict 100% 兼容
+        if diffusion_init != "zeros":
+            noise_rng = np.random.default_rng(_FIXED_NOISE_SEED)
+            base_noise = noise_rng.standard_normal((1, latent_channels, self.grid_h, self.grid_w)).astype(
+                np.float32
+            )
+            self.register_buffer("init_noise", torch.from_numpy(base_noise))
+        else:
+            self.init_noise: Tensor | None = None
 
     def _normalize_actions(self, actions: Tensor) -> Tensor:
         low = self.action_low
@@ -201,6 +217,11 @@ class DiffusionWorldModel(nn.Module):
         z = self.encoder(x)
         return z.reshape(b, t, self.latent_channels, self.grid_h, self.grid_w)
 
+    def _apply_bound(self, next_z: Tensor) -> Tensor:
+        if self.latent_bound > 0.0:
+            return self.latent_bound * torch.tanh(next_z / self.latent_bound)
+        return next_z
+
     def predict_train_step(
         self,
         latents: Tensor,
@@ -212,31 +233,63 @@ class DiffusionWorldModel(nn.Module):
         b = latents.shape[0]
         device = latents.device
         actions_norm = self._normalize_actions(actions)
+        eps_np = rng.standard_normal(size=tuple(target_latent.shape)).astype(np.float32)
+        eps = torch.from_numpy(eps_np).to(device=device, dtype=torch.float32)
+        delta_true = target_latent - latents[:, -1]
+
+        if self.diffusion_init == "flow":
+            # Rectified Flow（x1 参数化）：u ∈ [0, 0.98]，从标准高斯噪声到干净残差的直线插值
+            u_np = rng.uniform(0.0, 0.98, size=b).astype(np.float32)
+            u = torch.from_numpy(u_np).to(device=device, dtype=torch.float32)
+            u_view = u.reshape(b, 1, 1, 1)
+            noisy_delta = (1.0 - u_view) * eps + u_view * delta_true
+            t_cont = u * float(max(self.diffusion_steps - 1, 1))
+            delta_pred = self.denoiser(latents, actions_norm, noisy_delta, t_cont)
+            return self._apply_bound(latents[:, -1] + delta_pred)
+
         ab_buf = self.alphas_bar
         assert isinstance(ab_buf, Tensor)
-
         t_np = rng.integers(0, self.diffusion_steps, size=b)
-        eps_np = rng.standard_normal(size=tuple(target_latent.shape)).astype(np.float32)
         t_tensor = torch.from_numpy(t_np).to(device=device, dtype=torch.long)
-        eps = torch.from_numpy(eps_np).to(device=device, dtype=torch.float32)
-
         ab = ab_buf[t_tensor].reshape(b, 1, 1, 1)
-        delta_true = target_latent - latents[:, -1]
         noisy_delta = torch.sqrt(ab) * delta_true + torch.sqrt(1.0 - ab) * eps
         delta_pred = self.denoiser(latents, actions_norm, noisy_delta, t_tensor)
-        return latents[:, -1] + delta_pred
+        return self._apply_bound(latents[:, -1] + delta_pred)
 
     def predict(self, latents: Tensor, actions: Tensor) -> Tensor:
-        """推理阶段：sample_steps 步确定性 DDIM（η=0），严格批量独立（FR-W3）。"""
+        """推理阶段：少步确定性采样（DDIM 或 Rectified Flow Euler），严格批量独立（FR-W3）。"""
         b = latents.shape[0]
         device = latents.device
         actions_norm = self._normalize_actions(actions)
+
+        if self.diffusion_init == "flow":
+            base = self.init_noise
+            assert isinstance(base, Tensor)
+            x = base.to(device=device, dtype=latents.dtype).expand(b, -1, -1, -1).clone()
+            u_grid = np.linspace(0.0, 1.0, self.sample_steps + 1, dtype=np.float32)
+            x1 = x
+            scale_t = float(max(self.diffusion_steps - 1, 1))
+            for i in range(self.sample_steps):
+                u_cur = float(u_grid[i])
+                t_cur = torch.full((b,), u_cur * scale_t, device=device, dtype=torch.float32)
+                x1 = self.denoiser(latents, actions_norm, x, t_cur)
+                if i + 1 < self.sample_steps:
+                    u_next = float(u_grid[i + 1])
+                    denom = max(1.0 - u_cur, 1e-4)
+                    vel = (x1 - x) / denom
+                    x = x + (u_next - u_cur) * vel
+            return self._apply_bound(latents[:, -1] + x1)
+
         ab_buf = self.alphas_bar
         assert isinstance(ab_buf, Tensor)
-
         # 等间隔选取去噪时间步（从 T-1 降到 0）
         schedule = np.linspace(self.diffusion_steps - 1, 0, self.sample_steps, dtype=np.int64)
-        x = torch.zeros_like(latents[:, -1])
+        if self.diffusion_init == "fixed_noise":
+            base = self.init_noise
+            assert isinstance(base, Tensor)
+            x = base.to(device=device, dtype=latents.dtype).expand(b, -1, -1, -1).clone()
+        else:
+            x = torch.zeros_like(latents[:, -1])
         x0 = x
         for i, step_idx in enumerate(schedule):
             t_cur = torch.full((b,), int(step_idx), device=device, dtype=torch.long)
@@ -246,7 +299,7 @@ class DiffusionWorldModel(nn.Module):
                 ab_prev = ab_buf[int(schedule[i + 1])]
                 eps_hat = (x - torch.sqrt(ab_t) * x0) / torch.sqrt(1.0 - ab_t).clamp_min(1e-4)
                 x = torch.sqrt(ab_prev) * x0 + torch.sqrt(1.0 - ab_prev) * eps_hat
-        return latents[:, -1] + x0
+        return self._apply_bound(latents[:, -1] + x0)
 
     def decode_float(self, latents: Tensor) -> Tensor:
         return self.decoder(latents)

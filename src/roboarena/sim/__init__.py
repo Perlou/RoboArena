@@ -78,6 +78,8 @@ def build_simulator(
     *,
     device: torch.device | None = None,
     record_timings: bool = False,
+    track_drift: bool = False,
+    reencode_every: int = 0,
 ) -> Simulator:
     """按名称构造仿真器：real 返回任务的真实仿真器，其余从注册表加载世界模型并包装为 NeuralSim。"""
     if sim_name == REAL:
@@ -91,4 +93,6 @@ def build_simulator(
         backend=art_backend,
         device=target_device,
         record_timings=record_timings,
+        track_drift=track_drift,
+        reencode_every=reencode_every,
     )

@@ -418,7 +418,7 @@ def create_app(
         suite: Annotated[str | None, Query(pattern=_NAME_QUERY)] = None,
         task: Annotated[str | None, Query(pattern=_NAME_QUERY)] = None,
         init_index: Annotated[int, Query(ge=0)] = 0,
-        max_steps: Annotated[int, Query(ge=1, le=100)] = 40,
+        max_steps: Annotated[int, Query(ge=1, le=150)] = 40,
     ) -> EpisodeReplayOut:
         """在指定初始状态上运行单回合真实 vs 神经并排回放，返回逐帧 PNG（FR-U5）。"""
         overrides: list[str] = []
@@ -461,6 +461,7 @@ def create_app(
                 neural_max_progress=rep.neural_max_progress,
                 neural_frames_b64=neural_b64,
                 neural_progress=rep.neural_progress,
+                neural_drift=rep.neural_drift,
             )
 
         return await asyncio.to_thread(_replay)

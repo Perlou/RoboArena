@@ -1,6 +1,6 @@
 # 开发进度
 
-> 最后更新：2026-11-29 ｜ 当前里程碑：**全部 13 个里程碑已完成（M0–M6、D0–D1、A1–A3）**
+> 最后更新：2026-11-29 ｜ 当前版本：**v0.4 已完成（全部 13 个 v0.3 里程碑 + v0.4 全面增强）**
 >
 > 状态：✅ 完成并验证 ｜ 🚧 进行中 ｜ ⏳ 未开始。需求编号见 [REQUIREMENTS.md](./REQUIREMENTS.md)；表里按执行顺序排。
 
@@ -21,6 +21,7 @@
 | M4 | 评测与一致性分析 | ✅ | 17 策略真实秩相关、双单位 Bootstrap、MMRV、50 步开环可信视野（16 步）与 20/50/100/300 步截断曲线均已出数 |
 | M5b | React 前端（P2） | ✅ | React + Vite + TS（OpenAPI 生成类型、3 种纯 SVG 图表、并排遥操作、令牌鉴权），eslint/tsc/Vitest/build 全绿并由 FastAPI 托管 |
 | M6 | 消融、报告、容器、持续集成 | ✅ | 三组预注册消融已实跑、最终报告与 SVG 图表完成、Dockerfile 与四作业 CI 配置完成、前后端全量检查通过 |
+| v0.4 | 扩散世界模型、服务缓存与回放、跨实体校验与级联路由、前端四页全升级 | ✅ | `wm-diff` 在 M1 Max MPS 实跑完成（开环可信视野 16→39 步，20 步 $\rho$ 0.630→0.669，成功头 F1 0.684）；466 后端 + 8 前端单测全绿、四页浏览器验收通过 |
 
 硬约束：M4 的秩相关数字出来之前，不建前端工程。2026-11-26 把应用层（D1、A1–A3）提到了 M3 之前，原因见需求文档第 9 节。
 
@@ -492,6 +493,31 @@ M2 的已知缺口：
    - 仅在 `pusht/full` `val` 16,653 帧真实画面上校准阈值得到 `τ* = 0.915`：真实帧成功判定 F1 从 `0.000`（TP=0/22）升至 **`0.8936`**（精确率 `84.0%`、召回率 `95.5%`、TP=21/22、FP=4、FN=1、一致率 `99.97%`）。
    - 用 `τ* = 0.915` 重新计算 `wm-latent` 300 步闭环成功数，全部 17 策略仍为 `0/50`（成功率 MMRV 保持 `0.355`），而连续 `mean_max_progress` 在 20 步与 300 步均给出有效区分（20 步 $\rho = +0.630$，MMRV `0.0045`）——证实长视野 0 成功来自闭环动力学漂移而非判定头。
 3. **本机环境说明**：本机未启动 OrbStack/Docker 守护进程，因此 `Dockerfile` 的本地 `docker build` 未执行（已在 `.github/workflows/ci.yml` 的 `image` 作业中配置构建与 `/api/health/live` 探针验证）；其余 `backend`、`frontend`（含 OpenAPI 类型同步比对）与 `e2e-smoke` 全部在本地完整跑通。
+
+## v0.4 增强明细（✅ 2026-11-29，计划见 [V0_4_PLAN.md](./V0_4_PLAN.md)）
+
+| 工作流 | 位置 | 对应需求 / 改进项 |
+| --- | --- | --- |
+| 第二个世界模型后端 `diffusion`（隐空间少步确定性 DDIM 残差去噪、FR-W3 批量独立） | `worldmodel/diffusion.py`、`worldmodel/__init__.py`、`config.py` | FR-W5 |
+| 训练期隐状态噪声注入（`latent_noise_std`）与独立正样本加权二分类成功判定头（`use_success_head`） | `worldmodel/latent.py`、`worldmodel/train.py`、`sim/neural.py` | V4-W2 |
+| 进程内世界模型线程安全 LRU 缓存、异步诊断接口（`asyncio.to_thread`）、多模型消融对比接口、单回合真实 vs 神经并排回放接口、Dockerfile CPU-only 构建参数 | `sim/__init__.py`、`eval/agreement.py`、`eval/replay.py`、`serve/{app,schemas}.py`、`Dockerfile` | V4-S1–S3、FR-U5 |
+| Agent 跨实体数字归因校验（拦截张冠李戴）、模型网关级联路由（小模型优先、不达标升级大模型）、世界模型扩展只读工具（`EXTENDED_TOOLS`，保持 11 工具 `TOOLS` 冻结） | `agent/verify.py`、`llm/gateway.py`、`agent/{tools,loop,chat}.py`、`cli.py` | V4-A1–A3、FR-F6 |
+| 前端全面升级：`AbortController` 防竞态与加载态、默认选中非快照世界模型、多模型消融对比表、单回合真实 vs 神经回放弹窗、遥操作目标十字准星与悬停跟随、第四页「智能助手」 | `web/src/{App.tsx,api/client.ts,components/*,pages/*}`、`web/openapi.json`、`web/src/api/schema.d.ts` | V4-U1–U3、FR-U5 |
+
+### `wm-diff` vs `wm-latent` 预注册对比实测（PushT 17 策略 × 50 初始状态，M1 Max MPS）
+
+| 指标 | `wm-latent`（`latent`, 8000 步） | `wm-diff`（`diffusion`, 6000 步, 噪声 `0.05`, 成功头） | 对比结论 |
+| --- | --- | --- | --- |
+| 参数量 / 训练耗时 | 2.05M / 27m40s | 2.08M / 22m40s | 量级持平 |
+| 验证 1 步 MSE（vs 复制基线 `0.000814`） | **`0.000596`**（32.25 dB） | `0.000882`（30.55 dB） | 6000 步扩散单步 MSE 略高 |
+| 验证集真实帧成功判定 F1（无需事后调阈） | `0.000`（TP=0/22） | **`0.6842`**（P=81.3%, R=59.1%, TP=13/22） | 独立成功头直接解决稀疏漏检 |
+| 50 步开环可信视野（画面 / 进度 / **综合**） | 50 / 16 / **16 步**（第 50 步进度 MAE `0.1912`） | 39 / **50** / **39 步**（第 50 步进度 MAE **`0.0592`**） | 噪声注入+去噪使开环进度误差下降 69%，综合视野翻倍多 |
+| 20 步进度 Spearman $\rho$（策略 CI / 初始 CI） | `+0.630`（`[+0.179, +0.882]` / `[-0.054, +0.721]`） | **`+0.669`**（**`[+0.221, +0.901]`** / **`[+0.145, +0.784]`**） | 双重 95% CI 均严格 > 0 |
+| 20 步进度 Bias / MAE / MMRV | `+0.034` / `0.034` / `0.0045` | **`-0.008`** / **`0.009`** / `0.005` | 20 步进度 MAE 下降 74% |
+| 300 步完整回合进度 $\rho$ / 成功数 | `+0.223` / `0/50` | `-0.260` / `0/50` | 300 步超长闭环仍受接触物理漂移限制 |
+| 实时推理延迟 p50（含 PNG，M1 Max MPS） | `10.46 ms`（`95.6 Hz`） | **`13.91 ms`（`71.9 Hz`）** | 4 步 DDIM 远超 10 Hz 实时预算 |
+
+验证：466 项后端 pytest、8 项 Vitest、`ruff format --check`、`ruff check`、`pyright`、`eslint`、`tsc --strict`、`vite build` 与 OpenAPI 逐字节一致校验全部通过；报告生成于 `workspace/reports/wm-diff/REPORT.md`。
 
 ## 待回填
 

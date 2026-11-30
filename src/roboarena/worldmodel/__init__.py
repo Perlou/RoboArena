@@ -13,10 +13,12 @@ from roboarena.core.errors import NotFoundError, RoboArenaError
 from roboarena.tasks.api import TaskSpec
 from roboarena.worldmodel.api import WorldModel
 from roboarena.worldmodel.diffusion import DIFFUSION_PARAMS, DiffusionWorldModel
+from roboarena.worldmodel.hybrid import HYBRID_PARAMS, HybridWorldModel
 from roboarena.worldmodel.latent import LATENT_PARAMS, LatentWorldModel
 
 __all__ = [
     "DiffusionWorldModel",
+    "HybridWorldModel",
     "LatentWorldModel",
     "WorldModel",
     "build_worldmodel",
@@ -29,7 +31,13 @@ WorldModelBuilder = Callable[[TaskSpec, Mapping[str, Any], Path | None, torch.de
 
 
 def _coerce_param(key: str, value: Any) -> Any:
-    return bool(value) if key == "use_success_head" else int(value)
+    if key == "use_success_head":
+        return bool(value)
+    if key == "latent_bound":
+        return float(value)
+    if key == "diffusion_init":
+        return str(value)
+    return int(value)
 
 
 def _build_latent(
@@ -64,9 +72,26 @@ def _build_diffusion(
     return model
 
 
+def _build_hybrid(
+    spec: TaskSpec,
+    params: Mapping[str, Any],
+    checkpoint: Path | None,
+    device: torch.device,
+) -> WorldModel:
+    kwargs = {key: _coerce_param(key, params[key]) for key in HYBRID_PARAMS if key in params}
+    label_stats = params.get("label_stats")
+    model = HybridWorldModel(spec, **kwargs, label_stats=label_stats)
+    if checkpoint is not None:
+        state = torch.load(checkpoint, map_location="cpu", weights_only=True)
+        model.load_state_dict(state)
+    model.to(device).eval()
+    return model
+
+
 _BACKENDS: dict[str, WorldModelBuilder] = {
     "latent": _build_latent,
     "diffusion": _build_diffusion,
+    "hybrid": _build_hybrid,
 }
 
 
@@ -90,6 +115,6 @@ def build_worldmodel(
         raise NotFoundError(
             f"没有名为 {backend} 的世界模型后端。已注册：{'、'.join(list_worldmodel_backends())}"
         )
-    if checkpoint is None and backend in ("latent", "diffusion"):
+    if checkpoint is None and backend in ("latent", "diffusion", "hybrid"):
         raise RoboArenaError(f"{backend} 世界模型需要检查点文件")
     return _BACKENDS[backend](spec, params, checkpoint, device or get_device())

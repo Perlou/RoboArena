@@ -96,7 +96,7 @@ class ZooConfig:
 class WorldModelConfig:
     """神经仿真器（世界模型）的结构与训练参数（M3）。"""
 
-    backend: str = "latent"  # 后端名称（当前支持 latent）
+    backend: str = "latent"  # 后端名称（当前支持 latent、diffusion、hybrid）
     dataset: str = ""  # 训练用的数据集名称；空表示用 data.name
     context_frames: int = 4  # 预测下一帧时回看的历史帧数 K
     rollout_steps: int = 4  # 训练时多步自回归展开的步数 H
@@ -125,6 +125,19 @@ class WorldModelConfig:
     use_success_head: bool = False  # 判定头是否额外训练独立的二分类成功头（v0.4）
     diffusion_steps: int = 20  # 仅对 diffusion 世界模型后端有效：训练加噪步数（FR-W5）
     sample_steps: int = 4  # 仅对 diffusion 世界模型后端有效：DDIM 少步采样步数（FR-W5）
+    # v0.5 长视野与抗漂移训练配置（默认保持与 v0.3/v0.4 检查点兼容）
+    two_stage: bool = False  # 先训练表征与判定头，再冻结表征专训长视野动力学
+    stage1_steps: int = 0  # 两阶段训练时阶段一的步数；0 表示按总步数的 40% 自动划分
+    rollout_schedule: list[int] = field(default_factory=list)  # 长视野课程展开步数列表，如 [4, 8, 12]
+    scheduled_sampling_max: float = 0.0  # 动力学训练窗口中以自回归预测替换真值的最大概率（0–1）
+    dynamics_readout_weight: float = 0.0  # 允许判定头损失反传至动力学预测隐状态 z_pred 的权重（>0 解除截断）
+    latent_bound: float = 0.0  # 动力学预测隐状态的对称软限幅上界（如 4.0）；0 表示不限幅
+    ema: float = 0.0  # 世界模型权重指数滑动平均衰减率（如 0.995）；0 表示关闭
+    diffusion_init: str = "zeros"  # diffusion 推理起噪方式：zeros（v0.4 兼容）| fixed_noise | flow
+    appearance_dim: int = 128  # hybrid 后端：首帧静态外观隐向量维度
+    state_hidden: int = 256  # hybrid 后端：低维状态动力学网络宽度
+    state_layers: int = 4  # hybrid 后端：低维状态动力学网络层数
+    pseudo_label_unlabeled: bool = True  # hybrid 阶段二是否用冻结视觉状态编码器为无标签训练回合打伪标签
 
 
 @dataclass
@@ -268,7 +281,8 @@ class Config:
 
 LLM_BACKENDS = ("openai", "ollama")
 SERVE_AUTH_MODES = ("off", "on")
-WM_BACKENDS = ("latent", "diffusion")
+WM_BACKENDS = ("latent", "diffusion", "hybrid")
+DIFFUSION_INIT_MODES = ("zeros", "fixed_noise", "flow")
 _NAME = re.compile(r"[A-Za-z0-9_-]+")
 
 
@@ -395,6 +409,29 @@ def _validate(cfg: Config) -> None:
         raise ConfigError(
             f"配置项 worldmodel.sample_steps（{wm.sample_steps}）应在 1 到 diffusion_steps（{wm.diffusion_steps}）之间"
         )
+    if wm.stage1_steps < 0:
+        raise ConfigError(f"配置项 worldmodel.stage1_steps 不能是负数：{wm.stage1_steps}")
+    if any(h <= 0 for h in wm.rollout_schedule):
+        raise ConfigError(f"配置项 worldmodel.rollout_schedule 中的步数必须都大于 0：{wm.rollout_schedule}")
+    if not 0.0 <= wm.scheduled_sampling_max <= 1.0:
+        raise ConfigError(
+            f"配置项 worldmodel.scheduled_sampling_max 应在 [0, 1] 内：{wm.scheduled_sampling_max}"
+        )
+    if wm.dynamics_readout_weight < 0.0:
+        raise ConfigError(
+            f"配置项 worldmodel.dynamics_readout_weight 不能是负数：{wm.dynamics_readout_weight}"
+        )
+    if wm.latent_bound < 0.0:
+        raise ConfigError(f"配置项 worldmodel.latent_bound 不能是负数：{wm.latent_bound}")
+    if not 0.0 <= wm.ema < 1.0:
+        raise ConfigError(f"配置项 worldmodel.ema 应在 [0, 1) 内：{wm.ema}")
+    if wm.diffusion_init not in DIFFUSION_INIT_MODES:
+        raise ConfigError(
+            f"配置项 worldmodel.diffusion_init 应为 {'、'.join(DIFFUSION_INIT_MODES)} 之一，实际是 {wm.diffusion_init!r}"
+        )
+    for key in ("appearance_dim", "state_hidden", "state_layers"):
+        if getattr(wm, key) <= 0:
+            raise ConfigError(f"配置项 worldmodel.{key} 应大于 0：{getattr(wm, key)}")
 
 
 def split_override(item: str) -> tuple[str, Any]:

@@ -267,7 +267,13 @@ async def handle_teleop(websocket: WebSocket) -> None:
                 compare_real = bool(msg.get("compare_real", False))
                 init_val = msg.get("init")
                 suite_val = msg.get("suite")
+                req_task = msg.get("task")
                 try:
+                    if req_task is not None and str(req_task).strip():
+                        task = get_task(str(req_task).strip())
+                        spec = task.spec
+                        action_dim = len(spec.action_low)
+                        latest_action = ((spec.action_low + spec.action_high) * 0.5).astype(np.float32)
                     current_init = _select_init(
                         state.workspace_root,
                         cfg,
@@ -301,6 +307,7 @@ async def handle_teleop(websocket: WebSocket) -> None:
                 ready = {
                     "type": "ready",
                     "session": session_id,
+                    "task": spec.name,
                     "hz": spec.control_hz,
                     "frame": [spec.frame_shape[0], spec.frame_shape[1]],
                     "action_low": [float(x) for x in spec.action_low],

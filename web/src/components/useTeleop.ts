@@ -4,6 +4,7 @@ import { computeFps, parseBinaryFrame } from "./chartMath";
 
 export interface TeleopReady {
   session: string;
+  task?: string;
   hz: number;
   frame: [number, number];
   action_low: number[];
@@ -83,7 +84,7 @@ export function useTeleop() {
   }, [stop]);
 
   const start = useCallback(
-    (opts: { worldmodel: string; compareReal: boolean; initIndex: number | null; suite?: string }) => {
+    (opts: { worldmodel: string; compareReal: boolean; initIndex: number | null; suite?: string; task?: string }) => {
       stop();
       revokeUrl("neural");
       revokeUrl("real");
@@ -101,6 +102,7 @@ export function useTeleop() {
         ws.send(
           JSON.stringify({
             type: "start",
+            task: opts.task,
             worldmodel: opts.worldmodel,
             compare_real: opts.compareReal,
             init: opts.initIndex,
@@ -119,6 +121,7 @@ export function useTeleop() {
               error: null,
               ready: {
                 session: String(msg.session ?? ""),
+                task: msg.task ? String(msg.task) : undefined,
                 hz: Number(msg.hz ?? 10),
                 frame: (msg.frame as [number, number]) ?? [96, 96],
                 action_low: (msg.action_low as number[]) ?? [0, 0],

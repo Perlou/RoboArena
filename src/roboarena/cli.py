@@ -294,20 +294,21 @@ def cmd_eval_openloop(cfg: Config, args: argparse.Namespace) -> int:
         f"可信视野：综合 {ol.trusted_horizon} 步（画面 MSE≤{ol.pixel_threshold}: {ol.trusted_horizon_pixel} 步，"
         f"进度 MAE≤{ol.progress_threshold}: {ol.trusted_horizon_progress} 步）"
     )
-    key_steps = {1, 2, 5, 10, 20, 30, 50, ol.horizon}
+    key_steps = {1, 2, 5, 10, 20, 30, 50, 75, 100, ol.horizon}
     rows = [
         (
             p.step,
             f"{p.mse:.6f}",
             f"{p.psnr:.2f}",
             f"{p.copy_init_mse:.6f}",
-            f"{p.copy_prev_mse:.6f}",
             "—" if p.progress_mae is None else f"{p.progress_mae:.4f}",
+            "—" if p.cycle_drift is None else f"{p.cycle_drift:.4f}",
+            "—" if p.state_mae is None else f"{p.state_mae:.4f}",
         )
         for p in ol.curve
         if p.step in key_steps or ol.horizon <= 10
     ]
-    print(_table(("步数", "预测 MSE", "PSNR(dB)", "静止基线 MSE", "单步复制 MSE", "进度 MAE"), rows))
+    print(_table(("步数", "预测 MSE", "PSNR(dB)", "静止基线 MSE", "进度 MAE", "循环漂移", "状态 MAE"), rows))
     return 0
 
 

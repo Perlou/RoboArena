@@ -8,8 +8,12 @@ jobs:
   backend:
     name: Backend (ruff, pyright, pytest)
     runs-on: ubuntu-latest
+    env:
+      MUJOCO_GL: osmesa
     steps:
       - uses: actions/checkout@v4
+      - name: Install headless OpenGL (OSMesa for MuJoCo)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libosmesa6
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"

@@ -11,9 +11,10 @@ interface Props {
   hoverFollow?: boolean;
   targetAction?: readonly number[] | null;
   onAction?: (action: number[]) => void;
+  onWheelDelta?: (deltaY: number) => void;
 }
 
-/** 像素画布（关闭平滑以保留像素感，支持目标动作十字准星叠加与悬停跟随，v0.4）。 */
+/** 像素画布（关闭平滑以保留像素感，支持目标动作十字准星叠加、悬停跟随与滚轮微调高度）。 */
 export function TeleopCanvas({
   label,
   imageUrl,
@@ -24,6 +25,7 @@ export function TeleopCanvas({
   hoverFollow = false,
   targetAction = null,
   onAction,
+  onWheelDelta,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const draggingRef = useRef(false);
@@ -108,6 +110,12 @@ export function TeleopCanvas({
         }}
         onPointerLeave={() => {
           draggingRef.current = false;
+        }}
+        onWheel={(e) => {
+          if (interactive && onWheelDelta) {
+            e.preventDefault();
+            onWheelDelta(e.deltaY);
+          }
         }}
       />
       {!imageUrl && <div className="canvas-placeholder">点击「启动会话」开始遥操作</div>}

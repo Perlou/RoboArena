@@ -352,24 +352,28 @@ class WorldModelCompareRow:
         }
 
 
-def _latest_openloop_horizon(ws: Workspace, task_name: str, worldmodel_name: str) -> int | None:
-    """从已有 openloop 运行记录里读取最新一次可信视野（不触发耗时推理）。"""
-    rows = ws.db.execute(
-        "SELECT id FROM runs WHERE kind = 'openloop' AND status = 'done' ORDER BY started_at DESC, id DESC LIMIT 50"
-    ).fetchall()
-    for row in rows:
-        meta_path = ws.root / "runs" / row["id"] / "meta.json"
-        if not meta_path.is_file():
-            continue
+def _latest_openloop_horizon(ws: Workspace, task_name: str, worldmodel_name: str, wm_sha: str) -> int | None:
+    """从已有开环诊断缓存（reports/openloop/*.json）读取可信视野（不触发耗时推理）。"""
+    ol_dir = ws.root / "reports" / "openloop"
+    if not ol_dir.is_dir():
+        return None
+    prefix = f"{worldmodel_name}-{wm_sha[:8]}-" if wm_sha else f"{worldmodel_name}-"
+    best: tuple[int, float, int] | None = None
+    for path in ol_dir.glob(f"{prefix}*.json"):
         try:
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8"))
         except Exception:
             continue
-        if meta.get("worldmodel") == worldmodel_name and meta.get("task", task_name) == task_name:
-            th = meta.get("trusted_horizon")
-            if th is not None:
-                return int(th)
-    return None
+        if data.get("worldmodel") != worldmodel_name or data.get("task") != task_name:
+            continue
+        th = data.get("trusted_horizon")
+        horizon = int(data.get("horizon", 0))
+        if th is None:
+            continue
+        cand = (horizon, path.stat().st_mtime, int(th))
+        if best is None or (cand[0], cand[1]) > (best[0], best[1]):
+            best = cand
+    return best[2] if best is not None else None
 
 
 def compare_worldmodels(
@@ -407,7 +411,7 @@ def compare_worldmodels(
         except NotFoundError:
             pass
 
-        trusted = _latest_openloop_horizon(ws, spec.name, wm.name)
+        trusted = _latest_openloop_horizon(ws, spec.name, wm.name, wm.sha256)
         out.append(
             WorldModelCompareRow(
                 worldmodel=wm.name,

@@ -37,6 +37,8 @@ class NeuralSim:
         backend: str = "latent",
         device: torch.device | None = None,
         record_timings: bool = False,
+        track_drift: bool = False,
+        reencode_every: int = 0,
     ) -> None:
         self.name = name
         self.backend = backend
@@ -45,11 +47,15 @@ class NeuralSim:
         self.model = model
         self.device = device or get_device()
         self.record_timings = record_timings
+        self.track_drift = bool(track_drift)
+        self.reencode_every = int(reencode_every)
         self._real_sim: Simulator | None = None
         self._latents: Tensor | None = None  # [B, K, *Z]
         self._actions: Tensor | None = None  # [B, K, A]
         self._n = 0
+        self._step_count = 0
         self.last_timings_ms: dict[str, float] = {}
+        self.last_drift: np.ndarray | None = None  # [B] float32，循环一致性漂移分（v0.5）
 
     def _ensure_real(self) -> Simulator:
         if self._real_sim is None:
@@ -72,6 +78,8 @@ class NeuralSim:
             repeat_dims = (1, k, *(1 for _ in range(z0.ndim - 2)))
             self._latents = z0.repeat(*repeat_dims)
         self._actions = None
+        self._step_count = 0
+        self.last_drift = np.zeros(self._n, dtype=np.float32) if self.track_drift else None
         return first
 
     def step(self, actions: np.ndarray) -> StepResult:
@@ -115,7 +123,21 @@ class NeuralSim:
                 frames_t = self.model.decode(next_z)
                 read = self.model.read_task(next_z)
 
-            self._latents = torch.cat([self._latents[:, 1:], next_z.unsqueeze(1)], dim=1)
+            self._step_count += 1
+            need_reencode = self.track_drift or (
+                self.reencode_every > 0 and self._step_count % self.reencode_every == 0
+            )
+            z_next_window = next_z
+            if need_reencode:
+                re_z = self.model.encode(frames_t.unsqueeze(1))[:, 0]  # [B, *Z]
+                if self.track_drift:
+                    reduce_dims = tuple(range(1, next_z.ndim))
+                    drift = torch.sqrt(torch.mean((next_z - re_z) ** 2, dim=reduce_dims))
+                    self.last_drift = drift.cpu().numpy().astype(np.float32)
+                if self.reencode_every > 0 and self._step_count % self.reencode_every == 0:
+                    z_next_window = re_z
+
+            self._latents = torch.cat([self._latents[:, 1:], z_next_window.unsqueeze(1)], dim=1)
             frames = frames_t.cpu().numpy().astype(np.uint8)
             progress = read["progress"].clamp(0.0, 1.0).cpu().numpy().astype(np.float32)
             if "success_prob" in read:

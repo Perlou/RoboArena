@@ -33,6 +33,7 @@ LATENT_PARAMS = (
     "n_layers",
     "readout_hidden",
     "use_success_head",
+    "latent_bound",
 )
 
 
@@ -212,11 +213,13 @@ class LatentDynamics(nn.Module):
         d_model: int,
         n_heads: int,
         n_layers: int,
+        latent_bound: float = 0.0,
     ) -> None:
         super().__init__()
         self.grid_h = grid_h
         self.grid_w = grid_w
         self.context_frames = context_frames
+        self.latent_bound = float(latent_bound)
         num_spatial = grid_h * grid_w
 
         self.in_proj = nn.Linear(latent_channels, d_model)
@@ -252,7 +255,10 @@ class LatentDynamics(nn.Module):
             x = block(x, cond, mask)
         last_tokens = self.out_proj(self.out_norm(x[:, -1]))  # [B, S, C]
         delta = last_tokens.reshape(b, h, w, c).permute(0, 3, 1, 2)  # [B, C, h, w]
-        return latents[:, -1] + delta
+        next_z = latents[:, -1] + delta
+        if self.latent_bound > 0.0:
+            next_z = self.latent_bound * torch.tanh(next_z / self.latent_bound)
+        return next_z
 
 
 class _SpatialSoftmax2d(nn.Module):
@@ -411,6 +417,7 @@ class LatentWorldModel(nn.Module):
         n_layers: int = 4,
         readout_hidden: int = 128,
         use_success_head: bool = False,
+        latent_bound: float = 0.0,
         label_stats: Mapping[str, Mapping[str, list[float]]] | None = None,
     ) -> None:
         super().__init__()
@@ -426,6 +433,7 @@ class LatentWorldModel(nn.Module):
         self.grid_h = h_img // downsample
         self.grid_w = w_img // downsample
         self.latent_channels = latent_channels
+        self.latent_bound = float(latent_bound)
 
         self.encoder = ConvEncoder(ae_width, latent_channels, downsample)
         self.decoder = ConvDecoder(latent_channels, ae_width, downsample)
@@ -438,6 +446,7 @@ class LatentWorldModel(nn.Module):
             d_model=d_model,
             n_heads=n_heads,
             n_layers=n_layers,
+            latent_bound=self.latent_bound,
         )
         self.readout = TaskReadoutHead(
             latent_channels,

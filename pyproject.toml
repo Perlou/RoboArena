@@ -9,6 +9,8 @@ dependencies = [
     "torch>=2.7",
     # PushT 任务的真实仿真器。它声明依赖 pygame 和带界面的 opencv-python，见下面 [tool.uv]
     "gym-pusht>=0.1.8",
+    # 3D 机械臂推块任务（armpush，v0.5）的物理与渲染引擎，单包无额外冲突
+    "mujoco>=3.2",
     "pygame-ce>=2.5",
     "opencv-python-headless>=4.9",
     # 读取 LeRobot 格式的人类演示（parquet + mp4），不安装 lerobot 本体

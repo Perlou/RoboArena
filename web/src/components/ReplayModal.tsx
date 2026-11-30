@@ -122,6 +122,8 @@ export function ReplayModal({ task, suite, policy, worldmodels, initialWorldmode
               <option value={20}>20 步</option>
               <option value={40}>40 步</option>
               <option value={60}>60 步</option>
+              <option value={100}>100 步</option>
+              <option value={150}>150 步</option>
             </select>
           </label>
         </div>
@@ -147,7 +149,11 @@ export function ReplayModal({ task, suite, policy, worldmodels, initialWorldmode
                 <div className="replay-pane">
                   <div className="teleop-canvas-label">
                     神经仿真器（{data.worldmodel}）｜ 进度：{formatNum(data.neural_progress?.[frameIdx])} ｜ 最大：
-                    {formatNum(data.neural_max_progress)} ｜{" "}
+                    {formatNum(data.neural_max_progress)}
+                    {data.neural_drift?.[frameIdx] != null && (
+                      <> ｜ 漂移：{formatNum(data.neural_drift[frameIdx], 4)}</>
+                    )}{" "}
+                    ｜{" "}
                     <span className={`pill ${data.neural_success ? "pill-done" : ""}`}>
                       {data.neural_success ? `成功（${data.neural_steps} 步）` : "未成功"}
                     </span>

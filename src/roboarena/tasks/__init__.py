@@ -21,6 +21,7 @@ __all__ = [
 
 # 名称 → "模块:工厂函数"
 _FACTORIES: dict[str, str] = {
+    "armpush": "roboarena.tasks.armpush:make_task",
     "pusht": "roboarena.tasks.pusht:make_task",
     "toy": "roboarena.tasks.toy:make_task",
 }

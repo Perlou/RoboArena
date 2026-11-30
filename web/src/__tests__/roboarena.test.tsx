@@ -15,6 +15,7 @@ import {
   pickDefaultWorldModel,
 } from "../components/chartMath";
 import { ChatPage } from "../pages/ChatPage";
+import { TeleopPage } from "../pages/TeleopPage";
 import { buildTeleopSubprotocols } from "../components/useTeleop";
 
 describe("chartMath 与遥操作协议工具函数", () => {
@@ -69,6 +70,28 @@ describe("智能助手页面基础渲染", () => {
     render(<ChatPage onAuthError={() => {}} />);
     expect(screen.getByText(/平台智能助手/)).toBeTruthy();
     expect(screen.getByText(/列出当前已登记的世界模型/)).toBeTruthy();
+  });
+});
+
+describe("多任务与 3D 遥操作页渲染", () => {
+  it("当任务动作为 3D 时自动渲染 Z 轴高度滑块与任务切换", () => {
+    render(
+      <TeleopPage
+        tasks={[
+          {
+            name: "armpush",
+            frame_shape: [96, 96, 3],
+            action_low: [-0.24, -0.24, 0.035],
+            action_high: [0.24, 0.24, 0.16],
+            control_hz: 10,
+            max_steps: 150,
+            label_fields: { ee_pos: 3, obj_pose: 3, goal_pos: 2 },
+          },
+        ]}
+      />
+    );
+    expect(screen.getByLabelText("Z 轴高度")).toBeTruthy();
+    expect(screen.getByText(/armpush（3D 动作）/)).toBeTruthy();
   });
 });
 
@@ -141,11 +164,33 @@ describe("三种纯 SVG 图表组件渲染", () => {
       trusted_horizon_progress: 16,
       trusted_horizon: 16,
       curve: [
-        { step: 1, mse: 0.0017, psnr: 27.66, copy_init_mse: 0.0016, copy_init_psnr: 27.96, copy_prev_mse: 0.0016, progress_mae: 0.021 },
-        { step: 50, mse: 0.0046, psnr: 23.37, copy_init_mse: 0.0055, copy_init_psnr: 22.61, copy_prev_mse: 0.0009, progress_mae: 0.191 },
+        {
+          step: 1,
+          mse: 0.0017,
+          psnr: 27.66,
+          copy_init_mse: 0.0016,
+          copy_init_psnr: 27.96,
+          copy_prev_mse: 0.0016,
+          progress_mae: 0.021,
+          cycle_drift: 0.012,
+          state_mae: 0.08,
+        },
+        {
+          step: 50,
+          mse: 0.0046,
+          psnr: 23.37,
+          copy_init_mse: 0.0055,
+          copy_init_psnr: 22.61,
+          copy_prev_mse: 0.0009,
+          progress_mae: 0.191,
+          cycle_drift: 0.145,
+          state_mae: 0.42,
+        },
       ],
     };
     render(<OpenLoopLineChart openloop={openloop} mode="mse" />);
     expect(screen.getByText(/可信视野：50 \/ 50 步/)).toBeTruthy();
+    render(<OpenLoopLineChart openloop={openloop} mode="cycle_drift" />);
+    expect(screen.getByText(/开环循环一致性漂移分/)).toBeTruthy();
   });
 });

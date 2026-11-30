@@ -15,7 +15,7 @@ from roboarena.core.errors import RoboArenaError
 from roboarena.core.seeding import make_rng
 from roboarena.eval.runner import evaluate
 from roboarena.policies import build_policy
-from roboarena.sim import REAL, build_simulator
+from roboarena.sim import REAL, NeuralSim, build_simulator
 from roboarena.store.registry import checkpoint_path, get_artifact
 from roboarena.store.suites import load_suite
 from roboarena.store.workspace import Workspace
@@ -41,6 +41,7 @@ class EpisodeReplay:
     neural_max_progress: float | None
     neural_frames: list[np.ndarray] | None
     neural_progress: list[float] | None
+    neural_drift: list[float] | None = None
 
 
 def _extract_trace(trace: list[tuple[np.ndarray | None, StepResult]]) -> tuple[list[np.ndarray], list[float]]:
@@ -49,12 +50,19 @@ def _extract_trace(trace: list[tuple[np.ndarray | None, StepResult]]) -> tuple[l
     return frames, progress
 
 
-def _pad_to(frames: list[np.ndarray], progress: list[float], target_len: int) -> None:
+def _pad_to(
+    frames: list[np.ndarray],
+    progress: list[float],
+    target_len: int,
+    drift: list[float] | None = None,
+) -> None:
     if not frames:
         return
     while len(frames) < target_len:
         frames.append(frames[-1])
         progress.append(progress[-1])
+        if drift is not None and drift:
+            drift.append(drift[-1])
 
 
 def replay_episode(
@@ -106,14 +114,36 @@ def replay_episode(
     neural_max_progress: float | None = None
     neural_frames: list[np.ndarray] | None = None
     neural_progress: list[float] | None = None
+    neural_drift: list[float] | None = None
 
     if worldmodel_name != REAL:
         neural_trace: list[tuple[np.ndarray | None, StepResult]] = []
-        neural_sim = build_simulator(ws, task, worldmodel_name)
+        drifts: list[float] = []
+        neural_sim = build_simulator(ws, task, worldmodel_name, track_drift=True)
+
+        class _DriftTap:
+            name = neural_sim.name
+
+            def reset(self, inits):
+                res = neural_sim.reset(inits)
+                drifts.append(0.0)
+                return res
+
+            def step(self, actions):
+                res = neural_sim.step(actions)
+                if isinstance(neural_sim, NeuralSim) and neural_sim.last_drift is not None:
+                    drifts.append(round(float(neural_sim.last_drift[0]), 5))
+                else:
+                    drifts.append(0.0)
+                return res
+
+            def close(self) -> None:
+                neural_sim.close()
+
         try:
             neural_res = evaluate(
                 policy,
-                neural_sim,
+                _DriftTap(),
                 [init],
                 max_steps=steps_limit,
                 n_exec=exec_n,
@@ -123,6 +153,7 @@ def replay_episode(
         finally:
             neural_sim.close()
         neural_frames, neural_progress = _extract_trace(neural_trace)
+        neural_drift = drifts[: len(neural_frames)]
         neural_success = neural_res.success
         neural_steps = neural_res.steps
         neural_max_progress = round(neural_res.max_progress, 4)
@@ -130,7 +161,7 @@ def replay_episode(
         # 若一边提前结束，定格最后一帧，保证前端单个进度滑块两端帧数对齐
         target_len = max(len(real_frames), len(neural_frames))
         _pad_to(real_frames, real_progress, target_len)
-        _pad_to(neural_frames, neural_progress, target_len)
+        _pad_to(neural_frames, neural_progress, target_len, neural_drift)
 
     return EpisodeReplay(
         task=spec.name,
@@ -149,4 +180,5 @@ def replay_episode(
         neural_max_progress=neural_max_progress,
         neural_frames=neural_frames,
         neural_progress=neural_progress,
+        neural_drift=neural_drift,
     )

@@ -11,10 +11,11 @@ from roboarena.policies import build_policy
 from roboarena.sim import NeuralSim
 from roboarena.tasks import get_task
 from roboarena.worldmodel.diffusion import DiffusionWorldModel
+from roboarena.worldmodel.hybrid import HybridWorldModel
 from roboarena.worldmodel.latent import LatentWorldModel
 
 
-@pytest.fixture(params=["real", "neural", "diffusion"])
+@pytest.fixture(params=["real", "neural", "diffusion", "diffusion_flow", "hybrid"])
 def sim_pair(request):
     task = get_task("toy")
     if request.param == "real":
@@ -30,10 +31,11 @@ def sim_pair(request):
             n_heads=2,
             n_layers=2,
             readout_hidden=32,
+            latent_bound=4.0,
         )
         model.eval()
         sim = NeuralSim(task, model, name="wm-unit", device=torch.device("cpu"), record_timings=True)
-    else:
+    elif request.param == "diffusion":
         torch.manual_seed(0)
         model = DiffusionWorldModel(
             task.spec,
@@ -47,9 +49,44 @@ def sim_pair(request):
             use_success_head=True,
             diffusion_steps=8,
             sample_steps=3,
+            diffusion_init="fixed_noise",
+            latent_bound=4.0,
         )
         model.eval()
         sim = NeuralSim(task, model, name="wm-diff-unit", device=torch.device("cpu"), record_timings=True)
+    elif request.param == "diffusion_flow":
+        torch.manual_seed(0)
+        model = DiffusionWorldModel(
+            task.spec,
+            context_frames=2,
+            latent_channels=8,
+            ae_width=16,
+            d_model=32,
+            n_heads=2,
+            n_layers=2,
+            readout_hidden=32,
+            use_success_head=True,
+            diffusion_steps=8,
+            sample_steps=3,
+            diffusion_init="flow",
+            latent_bound=4.0,
+        )
+        model.eval()
+        sim = NeuralSim(task, model, name="wm-flow-unit", device=torch.device("cpu"), record_timings=True)
+    else:
+        torch.manual_seed(0)
+        model = HybridWorldModel(
+            task.spec,
+            context_frames=2,
+            ae_width=16,
+            appearance_dim=32,
+            state_hidden=64,
+            state_layers=2,
+            readout_hidden=32,
+            use_success_head=True,
+        )
+        model.eval()
+        sim = NeuralSim(task, model, name="wm-hybrid-unit", device=torch.device("cpu"), record_timings=True)
     yield task, sim
     sim.close()
 
@@ -155,3 +192,49 @@ def test_neural_sim_step0_matches_real_sim_and_runs_shared_evaluator():
     finally:
         real.close()
         neural.close()
+
+
+def test_neural_sim_drift_tracking_and_reencode_projection():
+    """V5-S1：NeuralSim 支持循环一致性漂移分监测与周期性流形重投影，且保持批量独立。"""
+    task = get_task("toy")
+    inits = task.sample_inits(3, seed=31)
+    torch.manual_seed(0)
+    model = LatentWorldModel(
+        task.spec,
+        context_frames=2,
+        latent_channels=8,
+        ae_width=16,
+        d_model=32,
+        n_heads=2,
+        n_layers=2,
+        readout_hidden=32,
+        latent_bound=4.0,
+    )
+    model.eval()
+    sim = NeuralSim(
+        task,
+        model,
+        name="wm-drift",
+        device=torch.device("cpu"),
+        track_drift=True,
+        reencode_every=2,
+    )
+    try:
+        sim.reset(inits)
+        assert sim.last_drift is not None and np.all(sim.last_drift == 0.0)
+        acts = [_rand_actions(task.spec, np.random.default_rng(t), 3) for t in range(4)]
+        drifts = []
+        for a in acts:
+            sim.step(a)
+            assert sim.last_drift is not None
+            assert sim.last_drift.shape == (3,)
+            assert bool(np.isfinite(sim.last_drift).all() and (sim.last_drift >= 0.0).all())
+            drifts.append(sim.last_drift.copy())
+        # 逐个跑第 1 个样本，漂移分应与批量结果一致
+        sim.reset([inits[1]])
+        for t, a in enumerate(acts):
+            sim.step(a[1:2])
+            assert sim.last_drift is not None
+            assert np.allclose(sim.last_drift[0], drifts[t][1], atol=1e-4)
+    finally:
+        sim.close()
